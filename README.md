@@ -1,30 +1,104 @@
 # Hana — Floating macOS Desktop Companion
 
-This version is designed as a **small transparent always-on-top pet overlay**, not a full dashboard. It should sit over apps such as VS Code, Finder, or a browser, so the user can keep working while Hana stays visible in a screen corner.
+A lightweight desktop companion that lives above your macOS apps. Hana combines an animated character with configurable wellbeing reminders and a simple focus timer, while staying out of the way during normal work.
 
-## Included
-- Small transparent, frameless, always-on-top macOS window.
-- Original anime-inspired character with blinking, bobbing, expressions and walk-in reminder animation.
-- Water reminder (30 min default), eye-rest reminder (20 min), focus session (50 min), Done and 5-minute snooze.
-- Compact controls appear when clicking Hana; settings panel can be opened from the gear button.
-- Tauri 2 + React + TypeScript + Rust, notification plugin integration and macOS idle-time query.
+<div align="center">
+  <img src="app-icon.svg" alt="Hana app icon" width="112" />
+  <p><strong>Tauri 2 · React 19 · TypeScript · Rust · macOS AppKit</strong></p>
+</div>
 
-## Current limitations
-- Starter scaffold; not built/tested on your Mac yet.
-- Character is CSS animated, not a true Live2D model/rig.
-- Window positioning is initialized by macOS/Tauri; drag using the top pet area. Position persistence and a tray menu are not implemented yet.
-- Native notifications and idle detection need testing on your macOS version.
-- Signed/notarized DMG needs Apple Developer ID credentials.
+## What Hana does
 
-## Run
+- **Floating companion window** — transparent, frameless, always-on-top window designed to sit above other apps without taking keyboard focus during normal use.
+- **Animated character** — custom 2D canvas rig with character selection, idle motion, walking, reactions, reminder animations, and other state-driven movement.
+- **Water reminders** — configurable reminders, with a default interval of 30 minutes.
+- **Eye-rest reminders** — configurable breaks, with a default interval of 20 minutes.
+- **Focus timer** — start a focus session with a configurable duration (default: 50 minutes).
+- **Done and snooze controls** — acknowledge a reminder or postpone it by five minutes.
+- **Quiet mode** — suppresses reminder behavior and companion bubbles while enabled.
+- **Idle-aware scheduling** — pauses reminder countdowns while the Mac is idle, rather than firing a burst of overdue reminders when you return.
+- **Persistent settings** — saves reminder intervals, quiet mode, and selected character locally between launches.
+- **Native notifications and menu-bar controls** — uses the Tauri notification plugin and native tray/menu events for showing, hiding, and opening settings.
+
+## How it is built
+
+Hana is split into three main layers:
+
+| Layer | Responsibility |
+| --- | --- |
+| React + TypeScript | Companion UI, controls, settings, reminder state, and canvas rendering |
+| Companion engine | Animation state machine, character rig, pointer interactions, and desktop movement |
+| Tauri 2 + Rust | Native window commands, menu/tray integration, notifications, and macOS window behavior |
+| macOS AppKit integration | Floating-window level, Spaces behavior, focus handling, screen work area, and idle-time lookup |
+
+The animation engine is kept separate from React rendering so the canvas animation loop can run without forcing the whole interface to re-render on every frame.
+
+## Tech stack
+
+- **Desktop:** Tauri 2
+- **Frontend:** React 19, TypeScript, Vite
+- **Native layer:** Rust
+- **macOS integration:** AppKit, IOKit, CoreFoundation
+- **Notifications:** Tauri notification plugin
+- **Rendering:** Canvas 2D and a custom character/pose/sprite system
+
+## Run locally
+
+### Requirements
+
+- macOS for the full native companion behavior
+- Node.js and npm
+- Rust toolchain
+- Xcode Command Line Tools
+
+### Development
+
 ```bash
+git clone https://github.com/Aravindkumar5500/hana-floating.git
+cd hana-floating
 npm install
 npm run tauri dev
 ```
 
-## Build unsigned DMG
+### Build an app bundle
+
 ```bash
 npm run tauri build
 ```
 
-No microphone, voice, screen capture, screen content reading, or cloud AI is included.
+The Tauri bundle is configured to produce a macOS DMG. Distribution signing and notarization require the appropriate Apple Developer ID setup.
+
+## Repository layout
+
+```text
+src/
+  components/   Companion, controls, and settings UI
+  lib/          Tauri bridge and reminder state/hooks
+  rig/          Character definitions, drawing, poses, and animation engine
+src-tauri/
+  src/          Rust commands and macOS-native window integration
+  capabilities/ Tauri permissions/capabilities
+  icons/        App icons
+tools/          Artwork and sprite-generation utilities
+```
+
+## Privacy and current scope
+
+Hana's current implementation is a local desktop companion. It does **not** include:
+
+- LLM or cloud-AI conversations
+- Microphone access, voice input, or voice output
+- Screen capture or reading the contents of other apps
+- A Live2D model or Live2D runtime
+
+Reminder settings are stored locally in the app's webview storage. macOS notification permission is requested when a notification needs to be sent. The native idle-time command reads system idle duration; it does not capture screen content.
+
+## Current status
+
+The repository contains the Tauri, React, TypeScript, and Rust implementation described above. A successful build or runtime test on another developer's Mac is not implied by this README; verify the app on the target macOS version before distributing it.
+
+Known release work includes testing native notifications and idle detection across supported macOS versions, validating window behavior across Spaces/full-screen apps and multiple displays, and signing/notarizing the DMG for distribution.
+
+## Contributing
+
+This is a personal project and is evolving. Issues and focused pull requests are welcome.
