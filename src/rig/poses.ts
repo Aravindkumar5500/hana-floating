@@ -44,15 +44,43 @@ const smoothstep = (x: number) => {
 };
 
 /**
- * Blink schedule. Two blinks close together every third cycle reads as much more alive
- * than a metronome, and a double blink is a real human tic - which is exactly why a
- * robot must not have one.
+ * Blink schedule with natural non-linear curve.
+ * Closing takes ~60ms, brief closed phase ~30ms, soft ease-out opening ~90ms.
  */
-export function blinking(t: number, period = 4.3, double = true): boolean {
+export function blinkCurve(t: number, period = 4.3, double = true): number {
   const cycle = t % period;
   const n = Math.floor(t / period);
-  if (cycle < 0.13) return true;
-  return double && cycle > 2.1 && cycle < 2.23 && n % 3 === 0;
+
+  const evalBlink = (subT: number) => {
+    if (subT < 0 || subT > 0.18) return 1.0;
+    if (subT < 0.06) {
+      // Rapid close
+      const k = subT / 0.06;
+      return 1.0 - k * k;
+    }
+    if (subT < 0.09) {
+      // Momentarily closed
+      return 0.0;
+    }
+    // Ease-out open
+    const k = (subT - 0.09) / 0.09;
+    return k * (2 - k);
+  };
+
+  const primary = evalBlink(cycle);
+  if (primary < 1.0) return primary;
+
+  if (double && n % 3 === 0) {
+    const secondary = evalBlink(cycle - 2.15);
+    if (secondary < 1.0) return secondary;
+  }
+
+  return 1.0;
+}
+
+/** Legacy boolean helper for discrete blink tests */
+export function blinking(t: number, period = 4.3, double = true): boolean {
+  return blinkCurve(t, period, double) < 0.5;
 }
 
 export function idle(t: number, look?: CharacterLook): Pose {
@@ -61,20 +89,39 @@ export function idle(t: number, look?: CharacterLook): Pose {
   const e = tm.energy;
   const c = motionClock(t, mo);
 
-  // A machine does not breathe: breathRate 0 collapses the term to nothing rather than
-  // needing a special case here.
-  const breath = mo.breathRate > 0 ? Math.sin(c * mo.breathRate) : 0;
+  // Natural asymmetric breath curve: smooth expansion and gentle release
+  const breath = mo.breathRate > 0
+    ? Math.sin(c * mo.breathRate) * 0.85 + Math.sin(c * mo.breathRate * 2 - 0.4) * 0.15
+    : 0;
   p.squash = 1 + mo.breathDepth * e * breath;
-  p.lean = mo.swayAmp * e * Math.sin(c * mo.swayRate);
-  p.headTilt = mo.tiltAmp * e * Math.sin(c * mo.tiltRate);
+  p.lift = Math.max(0, breath) * 1.2 * e;
+
+  // Gentle natural weight-shift between legs (~0.18 Hz slow wave)
+  const shift = Math.sin(c * 0.42);
+  p.lean = mo.swayAmp * e * Math.sin(c * mo.swayRate) + shift * 0.016;
+  p.headTilt = mo.tiltAmp * e * Math.sin(c * mo.tiltRate) - shift * 0.012;
+  p.legL = 0.05 + shift * 0.022;
+  p.legR = 0.05 - shift * 0.022;
+  p.kneeL = Math.max(0, -shift) * 0.035;
+  p.kneeR = Math.max(0, shift) * 0.035;
 
   p.armL = mo.armRest - 0.01 + 0.07 * e * breath;
   p.armR = mo.armRest + 0.01 + 0.07 * e * breath;
   p.elbowL = 0.14 + 0.1 * e * breath;
   p.elbowR = 0.14 + 0.1 * e * breath;
 
-  // A robot's "blink" is the visor pulsing, not an eyelid - keep it narrow and regular.
-  p.eyesOpen = blinking(c, tm.blinkPeriod, mo.doubleBlink) ? (robot ? 0.35 : 0) : 1;
+  // Continuous organic blinking curve
+  const rawOpen = blinkCurve(c, tm.blinkPeriod, mo.doubleBlink);
+  p.eyesOpen = robot ? 0.35 + 0.65 * rawOpen : rawOpen;
+
+  // Subtle organic micro-glance when idling
+  const glanceCycle = (c * 0.16) % 1;
+  if (glanceCycle > 0.65 && glanceCycle < 0.85) {
+    const gPhase = (glanceCycle - 0.65) / 0.2;
+    const gWeight = Math.sin(gPhase * Math.PI);
+    p.lookX = 0.15 + 0.25 * gWeight;
+    p.headTilt += 0.025 * gWeight;
+  }
 
   p.hairSway = 0.11 * e * mo.secondaryAmp * Math.sin(c * mo.secondaryRate);
   p.skirtSway = 0.09 * e * mo.secondaryAmp * Math.sin(c * mo.secondaryRate * 0.89 + 0.5);
@@ -145,11 +192,13 @@ export function idle(t: number, look?: CharacterLook): Pose {
 }
 
 export function walk(phase: number, t: number, look?: CharacterLook): Pose {
-  const { mo, quad, robot } = perf(look);
+  const { mo, quad, robot, tm } = perf(look);
   const p = idle(t, look);
   const c = motionClock(t, mo);
   const s = Math.sin(phase * mo.walkRate);
   const A = mo.strideAmp;
+
+  const cosP = Math.cos(phase * mo.walkRate);
 
   if (quad) {
     // Four legs in DIAGONAL PAIRS: front-left with back-right. Arms are the front legs.
@@ -161,7 +210,7 @@ export function walk(phase: number, t: number, look?: CharacterLook): Pose {
     p.elbowR = 0.25 + 0.3 * Math.max(0, -s);
     p.kneeL = Math.max(0, -s) * 0.55;
     p.kneeR = Math.max(0, s) * 0.55;
-    p.lift = Math.abs(s) * 2.2 * mo.bounce;
+    p.lift = (Math.abs(cosP) * 2.8) * mo.bounce;
     p.lean = 0.02;
     p.headTilt = 0.05 + 0.04 * s;
     p.hairSway = 0.6 * mo.secondaryAmp * Math.sin(c * mo.secondaryRate * 1.6);
@@ -169,22 +218,27 @@ export function walk(phase: number, t: number, look?: CharacterLook): Pose {
     return p;
   }
 
-  p.kneeL = Math.max(0, s) * 0.85 * A;
-  p.kneeR = Math.max(0, -s) * 0.85 * A;
-  p.legL = 0.05 + 0.1 * A * s;
-  p.legR = 0.05 - 0.1 * A * s;
-  p.lean = 0.055 + (robot ? -0.03 : 0);
-  p.lift = Math.abs(s) * 3.5 * mo.bounce;
-  // Arms counter-swing against the legs, scaled by how much this character swings.
-  p.armL = 0.16 - 0.26 * mo.armSwing * s;
-  p.elbowL = 0.4 + 0.22 * Math.max(0, s);
-  p.armR = 0.18 + 0.16 * mo.armSwing * s;
-  p.elbowR = 0.4 - 0.18 * Math.min(0, s);
+  // Proper biped kinematics: passing position (high hip), contact position (low hip)
+  p.kneeL = Math.max(0, s) * 0.9 * A;
+  p.kneeR = Math.max(0, -s) * 0.9 * A;
+  p.legL = 0.06 + 0.24 * A * s;
+  p.legR = 0.06 - 0.24 * A * s;
+  p.lean = 0.055 + (robot ? -0.02 : 0) + 0.015 * cosP;
+  p.lift = (Math.abs(cosP) * 3.8 - 0.4) * mo.bounce;
+  p.squash = 1 - (1 - Math.abs(cosP)) * 0.035;
+
+  // Arms counter-swing opposite to legs with natural elbow flexion on forward stroke
+  p.armL = 0.18 - 0.3 * mo.armSwing * s;
+  p.elbowL = 0.32 + 0.26 * Math.max(0, -s);
+  p.armR = 0.18 + 0.3 * mo.armSwing * s;
+  p.elbowR = 0.32 + 0.26 * Math.max(0, s);
+
   p.headTilt = -0.035 * s;
-  p.hairSway = (-0.45 - 0.2 * s) * mo.secondaryAmp;
+  p.hairSway = (-0.45 - 0.22 * s) * mo.secondaryAmp;
   p.skirtSway = (-0.3 - 0.25 * s) * mo.secondaryAmp;
   p.hairPhase = c * 5.5;
-  p.smile = 0.5;
+  p.smile = 0.52;
+  p.eyesOpen = blinkCurve(c, tm.blinkPeriod * 1.2, false);
   if (mo.crouch > 0) {
     // Stealth walk stays low and keeps the arms trailing.
     p.sit = mo.crouch * 0.5;
@@ -513,5 +567,153 @@ export function falling(t: number, look?: CharacterLook): Pose {
   p.legR = 0.06;
   p.kneeL = 0.2;
   p.kneeR = 0.2;
+  return p;
+}
+
+/**
+ * AI state: Listening.
+ * Alert, curious posture; head tilted attentively toward user, eyes wide, open arms.
+ */
+export function listening(t: number, look?: CharacterLook): Pose {
+  const { mo, quad, robot } = perf(look);
+  const p = idle(t, look);
+  const c = motionClock(t, mo);
+
+  p.headTilt = (robot ? 0.08 : 0.16) + 0.02 * Math.sin(c * 1.6);
+  p.eyesOpen = robot ? 0.7 : 1.1;
+  p.smile = robot ? 0.2 : 0.58;
+  p.lean = 0.04;
+  p.brow = 0.22;
+  p.blush = robot ? 0 : 0.35;
+
+  p.armL = 0.32 + 0.04 * Math.sin(c * 1.4);
+  p.elbowL = 0.52;
+  p.armR = 0.38 + 0.04 * Math.sin(c * 1.4 + 0.5);
+  p.elbowR = 0.58;
+
+  if (quad) {
+    p.sit = 0.6;
+    p.headTilt = 0.28;
+    p.hairSway = 0.4 * Math.sin(c * 2);
+  }
+  return p;
+}
+
+/**
+ * AI state: Thinking / Model Generating.
+ * Pondering posture; head tilted pensively, hand near cheek/chin, eyes looking upward/aside.
+ */
+export function thinking(t: number, look?: CharacterLook): Pose {
+  const { mo, quad, robot } = perf(look);
+  const p = idle(t, look);
+  const c = motionClock(t, mo);
+
+  p.headTilt = -0.15 + 0.025 * Math.sin(c * 0.85);
+  p.lookX = 0.42;
+  p.lookY = 0.38;
+  p.brow = 0.28;
+  p.smile = 0.26;
+  p.blush = robot ? 0 : 0.22;
+
+  // Hand to cheek/chin pondering pose
+  p.armR = 1.82 + 0.03 * Math.sin(c * 0.9);
+  p.elbowR = 2.05;
+  // Left arm resting comfortably across waist
+  p.armL = 0.62;
+  p.elbowL = 1.25;
+
+  if (quad) {
+    p.sit = 0.7;
+    p.headTilt = -0.22;
+    p.lookX = 0.5;
+  }
+  return p;
+}
+
+/**
+ * AI state: Speaking / Model Responding.
+ * Animated mouth opening synced with natural speech rhythm, expressive gesturing arm.
+ */
+export function speaking(t: number, look?: CharacterLook): Pose {
+  const { mo, quad, robot } = perf(look);
+  const p = idle(t, look);
+  const c = motionClock(t, mo);
+
+  // Natural speech cadence combining high and low frequency phoneme rhythm
+  const cadence = Math.sin(t * 13) * 0.45 + Math.sin(t * 7.5) * 0.35 + Math.sin(t * 3.2) * 0.2;
+  p.mouthOpen = robot ? 0.2 : Math.max(0, cadence + 0.18);
+  p.smile = 0.65 + 0.12 * Math.sin(t * 4);
+  p.eyesOpen = 1.0;
+  p.brow = 0.2 + 0.15 * Math.max(0, cadence);
+  p.headTilt = 0.06 + 0.035 * Math.sin(t * 5.2);
+
+  // Expressive hand gesture pacing the speech
+  const gesture = Math.sin(t * 4.2);
+  p.armR = 1.1 + 0.2 * gesture;
+  p.elbowR = 1.05 + 0.16 * gesture;
+  p.armL = 0.2 + 0.04 * Math.sin(c * 1.5);
+  p.elbowL = 0.32;
+
+  if (quad) {
+    p.sit = 0.5;
+    p.mouthOpen = Math.max(0, cadence * 0.6);
+  }
+  return p;
+}
+
+/**
+ * AI state: Confused / Unclear Request.
+ * Puzzled head tilt, asymmetric brow, cute question mark posture.
+ */
+export function confused(t: number, look?: CharacterLook): Pose {
+  const { mo, quad, robot } = perf(look);
+  const p = idle(t, look);
+  const c = motionClock(t, mo);
+
+  p.headTilt = 0.24 + 0.03 * Math.sin(c * 1.1);
+  p.brow = 0.45;
+  p.lookX = -0.38;
+  p.lookY = 0.18;
+  p.mouthOpen = 0.25;
+  p.smile = 0.12;
+
+  // Hand scratching back of head / puzzled gesture
+  p.armL = 1.95 + 0.04 * Math.sin(c * 1.2);
+  p.elbowL = 2.15;
+  p.armR = 0.52;
+  p.elbowR = 0.82;
+
+  if (quad) {
+    p.headTilt = 0.35;
+    p.lookX = -0.5;
+  }
+  return p;
+}
+
+/**
+ * AI state: Assistant Error / Concerned.
+ * Apologetic, concerned posture; worried brow, hands gathered softly.
+ */
+export function error(t: number, look?: CharacterLook): Pose {
+  const { mo, quad, robot } = perf(look);
+  const p = idle(t, look);
+  const c = motionClock(t, mo);
+
+  p.headTilt = -0.12 + 0.02 * Math.sin(c * 1.0);
+  p.brow = -0.35;
+  p.smile = 0.14;
+  p.blush = robot ? 0 : 0.32;
+  p.lean = 0.025;
+
+  // Hands gathered in front of chest in humble apologetic posture
+  p.armL = 0.92;
+  p.elbowL = 1.82;
+  p.armR = 0.92;
+  p.elbowR = 1.82;
+
+  if (quad) {
+    p.sit = 0.75;
+    p.headTilt = -0.25;
+  }
   return p;
 }

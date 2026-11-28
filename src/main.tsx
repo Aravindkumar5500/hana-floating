@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import "./lib/firebase";
 
 // Deliberately not wrapped in <React.StrictMode>. Strict mode double-invokes effects in
 // development, which would mount the companion's 1 Hz interval twice and fire every
@@ -17,4 +18,10 @@ if (import.meta.env.VITE_HANA_SPRITEGEN) {
 }
 if (import.meta.env.VITE_HANA_SNAPSHOT) {
   import("./rig/snapshot").then((m) => m.renderContactSheet()).catch(() => {});
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    window.location.reload();
+  });
 }

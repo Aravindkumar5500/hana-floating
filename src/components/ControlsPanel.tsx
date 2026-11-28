@@ -1,5 +1,6 @@
 import type { ReminderKind } from "../lib/useCompanion";
 import { formatClock } from "../lib/useCompanion";
+import { Composer } from "./Composer";
 
 interface Props {
   active: ReminderKind | null;
@@ -62,17 +63,7 @@ export function ControlsPanel({
           <button onClick={onStartFocus}>Start</button>
         )}
       </div>
-      <div className="quick-foot">
-        <button className="secondary" onClick={onOpenSettings} title="Open settings">
-          ⚙ Settings
-        </button>
-        <button className="secondary" onClick={onCloseControls} title="Close this panel">
-          ✕ Close
-        </button>
-        <button className="secondary" onClick={onHideWindow} title="Hide Hana (restore from the menu bar)">
-          ⏻ Hide
-        </button>
-      </div>
+      <Composer onFocusRequest={onStartFocus} />
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import type { Settings } from "../lib/useCompanion";
 import { CHARACTERS } from "../rig/characters";
+import { AuthSection } from "./AuthSection";
 
 interface Props {
   settings: Settings;
@@ -17,6 +18,8 @@ export function SettingsPanel({ settings, onChange, onClose }: Props) {
         </button>
       </div>
 
+      <AuthSection />
+
       <label>
         Character
         <select
@@ -28,6 +31,34 @@ export function SettingsPanel({ settings, onChange, onClose }: Props) {
               {c.name} · {c.kind}
             </option>
           ))}
+        </select>
+      </label>
+
+      <label>
+        Character Size
+        <select
+          value={settings.characterSize}
+          onChange={(e) =>
+            onChange({ characterSize: e.target.value as "compact" | "normal" | "large" })
+          }
+        >
+          <option value="compact">Compact (85%)</option>
+          <option value="normal">Normal (100%)</option>
+          <option value="large">Large (115%)</option>
+        </select>
+      </label>
+
+      <label>
+        Character Position
+        <select
+          value={settings.characterPosition}
+          onChange={(e) =>
+            onChange({ characterPosition: e.target.value as "left" | "center" | "right" })
+          }
+        >
+          <option value="left">Left Stage</option>
+          <option value="center">Centered</option>
+          <option value="right">Right Stage</option>
         </select>
       </label>
 

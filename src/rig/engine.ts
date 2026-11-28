@@ -28,16 +28,22 @@ import {
   CHEER_DURATION,
   DRINK_DURATION,
   cheer,
+  confused,
   dangle,
   drink,
+  error,
   eyeRest,
   falling,
   focused,
   idle,
+  listening,
   remind,
   sleep,
+  speaking,
+  thinking,
   walk,
 } from "./poses";
+import { aiEvents, type AIEvent } from "../lib/aiEvents";
 import { invoke } from "@tauri-apps/api/core";
 import {
   backendLog,
@@ -58,7 +64,12 @@ export type CompanionState =
   | "dragging"
   | "falling"
   | "sleeping"
-  | "focused";
+  | "focused"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "confused"
+  | "error";
 
 type Mode =
   | { k: "idle"; until: number }
@@ -69,7 +80,12 @@ type Mode =
   | { k: "drag" }
   | { k: "fall" }
   | { k: "sleep" }
-  | { k: "focus" };
+  | { k: "focus" }
+  | { k: "listening" }
+  | { k: "thinking"; start: number }
+  | { k: "speaking"; start: number; text: string }
+  | { k: "confused"; start: number; until: number }
+  | { k: "error"; start: number; until: number };
 
 const invokeSave = (name: string, contents: string) => {
   void invoke("save_text", { name, contents }).catch(() => {});
@@ -142,6 +158,16 @@ export class CompanionEngine {
   private transientUntil = 0;
   private reportedState: CompanionState | null = null;
 
+  /** Clearance at the bottom for shoe soles, ground shadow and breath dynamics */
+  private footMargin = 32;
+  /** Height in px reserved at the bottom for interactive composer/controls deck */
+  private deckHeight = 0;
+  /** Character scale multiplier (0.8 = compact, 1.0 = normal, 1.15 = large) */
+  private charScale = 1.0;
+  /** Character horizontal alignment on stage */
+  private charAlign: "center" | "left" | "right" = "center";
+  private aiUnsub: (() => void) | null = null;
+
   private lastMoveSent = 0;
   private lastHitSent = 0;
   private lastCursorPoll = 0;
@@ -179,6 +205,7 @@ export class CompanionEngine {
         : `no sprites for ${this.look.id} — using procedural rig`,
     );
     await this.refreshArea();
+    this.aiUnsub = aiEvents.subscribe((e) => this.handleAIEvent(e));
     this.lastFrame = performance.now();
     this.mode = { k: "idle", until: this.t + 2 };
     this.nextRoam = this.t + 5;
@@ -188,6 +215,10 @@ export class CompanionEngine {
   stop(): void {
     this.running = false;
     cancelAnimationFrame(this.raf);
+    if (this.aiUnsub) {
+      this.aiUnsub();
+      this.aiUnsub = null;
+    }
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
@@ -351,6 +382,93 @@ export class CompanionEngine {
     if (this.mode.k === "remind") this.mode = { k: "idle", until: this.t + 2 };
   }
 
+  setDeckHeight(h: number): void {
+    this.deckHeight = Math.max(0, h);
+  }
+
+  setCharacterScale(scale: number): void {
+    this.charScale = Math.max(0.6, Math.min(1.5, scale));
+  }
+
+  setCharacterAlignment(align: "center" | "left" | "right"): void {
+    this.charAlign = align;
+  }
+
+  setListening(): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "listening" };
+    this.animator.kick("headTilt", 1.8);
+  }
+
+  setThinking(): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "thinking", start: this.t };
+  }
+
+  setSpeaking(text?: string): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "speaking", start: this.t, text: text || "" };
+    if (text) this.say(text, Math.max(3, text.length * 0.08));
+  }
+
+  setConfused(text?: string): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "confused", start: this.t, until: this.t + 3.2 };
+    this.say(text || "Hmm? I'm not sure...", 3);
+    this.animator.kick("headTilt", 3.2);
+  }
+
+  setError(msg?: string): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "error", start: this.t, until: this.t + 3.5 };
+    this.say(msg || "Something went wrong...", 3.2);
+    this.animator.kick("squash", -3);
+  }
+
+  returnToIdle(): void {
+    if (this.mode.k === "drag" || this.mode.k === "fall") return;
+    this.mode = { k: "idle", until: this.t + 2 };
+  }
+
+  handleAIEvent(e: AIEvent): void {
+    switch (e.type) {
+      case "user_speaking":
+        this.setListening();
+        break;
+      case "user_spoke":
+      case "model_generating":
+        this.setThinking();
+        break;
+      case "model_response":
+        this.setSpeaking(e.payload?.text);
+        break;
+      case "response_complete":
+        this.returnToIdle();
+        break;
+      case "task_success":
+        this.celebrateDone(e.payload?.text || "Task done! ✨");
+        break;
+      case "request_unclear":
+        this.setConfused(e.payload?.text);
+        break;
+      case "reminder_triggered":
+        if (e.payload?.kind && e.payload?.text) {
+          this.triggerReminder(e.payload.kind, e.payload.text);
+        }
+        break;
+      case "assistant_error":
+        this.setError(e.payload?.error);
+        break;
+      case "sleep_mode":
+        this.setSleeping(true);
+        break;
+      case "cancel":
+        this.returnToIdle();
+        this.dismissBubble();
+        break;
+    }
+  }
+
   private isCalm(): boolean {
     return this.mode.k === "idle" || this.mode.k === "walking" || this.mode.k === "focus";
   }
@@ -501,6 +619,31 @@ export class CompanionEngine {
       case "focus":
         return focused(this.t, this.look);
 
+      case "listening":
+        return listening(this.t, this.look);
+
+      case "thinking":
+        return thinking(this.t, this.look);
+
+      case "speaking":
+        return speaking(this.t, this.look);
+
+      case "confused": {
+        if (this.t >= this.mode.until) {
+          this.mode = { k: "idle", until: this.t + 2 };
+          return idle(this.t, this.look);
+        }
+        return confused(this.t, this.look);
+      }
+
+      case "error": {
+        if (this.t >= this.mode.until) {
+          this.mode = { k: "idle", until: this.t + 2 };
+          return idle(this.t, this.look);
+        }
+        return error(this.t, this.look);
+      }
+
       case "idle": {
         if (this.sleeping) {
           this.mode = { k: "sleep" };
@@ -619,6 +762,12 @@ export class CompanionEngine {
         return { name: "sleep", elapsed: this.t };
       case "focus":
         return { name: "focus", elapsed: this.t };
+      case "listening":
+      case "thinking":
+      case "speaking":
+      case "confused":
+      case "error":
+        return { name: "idle", elapsed: this.t };
     }
   }
 
@@ -629,7 +778,9 @@ export class CompanionEngine {
   private applyGaze(target: Pose): void {
     if (!this.localCursor || target.eyesOpen < 0.5) return;
     const cx = (window.innerWidth || 260) / 2;
-    const eyeY = (window.innerHeight || 300) - FOOT_MARGIN - CHAR_PX * 0.82;
+    const baseY =
+      (window.innerHeight || 300) - this.deckHeight - Math.round(this.footMargin * this.charScale);
+    const eyeY = baseY - CHAR_PX * this.charScale * 0.82;
     const facing = this.facingRight ? 1 : -1;
     target.lookX = Math.max(-1, Math.min(1, (this.localCursor.x - cx) / 180)) * facing;
     target.lookY = Math.max(-1, Math.min(1, (eyeY - this.localCursor.y) / 180));
@@ -695,17 +846,25 @@ export class CompanionEngine {
       return;
     }
 
-    const baseY = cssH - FOOT_MARGIN;
-    const scale = CHAR_PX / RIG.height;
+    const effectiveCharPx = CHAR_PX * this.charScale;
+    const baseY = cssH - this.deckHeight - Math.round(this.footMargin * this.charScale);
+    const scale = effectiveCharPx / RIG.height;
+
+    let centerX = cssW / 2;
+    if (this.charAlign === "left") {
+      centerX = Math.max(effectiveCharPx * 0.45, cssW * 0.32);
+    } else if (this.charAlign === "right") {
+      centerX = Math.min(cssW - effectiveCharPx * 0.45, cssW * 0.68);
+    }
 
     ctx.save();
-    ctx.translate(cssW / 2, baseY);
+    ctx.translate(centerX, baseY);
     if (this.sprites) {
       // Artwork path: blit the frame the state machine asks for.
       const { name, elapsed, duration } = this.animState();
       const anim = pickAnim(this.sprites, name);
       const frame = frameIndex(anim, elapsed, duration);
-      drawSpriteFrame(ctx, this.sprites, anim, frame, CHAR_PX, this.facingRight);
+      drawSpriteFrame(ctx, this.sprites, anim, frame, effectiveCharPx, this.facingRight);
     } else {
       // Fallback: the procedural rig, so the app is never blank before art lands.
       ctx.scale(scale, -scale); // y up, rig units
@@ -716,7 +875,7 @@ export class CompanionEngine {
     // Particles, in rig-relative pixels above her feet.
     if (this.particles.length) {
       ctx.save();
-      ctx.translate(cssW / 2, baseY);
+      ctx.translate(centerX, baseY);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       for (const p of this.particles) {
@@ -791,6 +950,16 @@ export class CompanionEngine {
         return "sleeping";
       case "focus":
         return "focused";
+      case "listening":
+        return "listening";
+      case "thinking":
+        return "thinking";
+      case "speaking":
+        return "speaking";
+      case "confused":
+        return "confused";
+      case "error":
+        return "error";
     }
   }
 }

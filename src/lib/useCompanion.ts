@@ -21,6 +21,9 @@ import { CHARACTERS, DEFAULT_CHARACTER } from "../rig/characters";
 
 export type ReminderKind = "water" | "eyes";
 
+export type CharacterSize = "compact" | "normal" | "large";
+export type CharacterPosition = "left" | "center" | "right";
+
 export interface Settings {
   waterMin: number;
   eyeMin: number;
@@ -28,6 +31,8 @@ export interface Settings {
   quiet: boolean;
   /** Which character the rig draws; see src/rig/characters.ts. */
   character: string;
+  characterSize: CharacterSize;
+  characterPosition: CharacterPosition;
 }
 
 /** Dev harness only: short intervals so a full reminder cycle can be observed. */
@@ -39,6 +44,8 @@ export const DEFAULT_SETTINGS: Settings = {
   focusMin: 50,
   quiet: false,
   character: DEFAULT_CHARACTER,
+  characterSize: "normal",
+  characterPosition: "center",
 };
 
 /** Seconds of no input before the Mac counts as idle. */
@@ -98,6 +105,14 @@ function loadSettings(): Settings {
         CHARACTERS.some((c) => c.id === saved.character)
           ? saved.character
           : DEFAULT_SETTINGS.character,
+      characterSize:
+        saved.characterSize === "compact" || saved.characterSize === "large"
+          ? saved.characterSize
+          : "normal",
+      characterPosition:
+        saved.characterPosition === "left" || saved.characterPosition === "right"
+          ? saved.characterPosition
+          : "center",
     };
   } catch {
     return DEFAULT_SETTINGS;

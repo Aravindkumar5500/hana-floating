@@ -3,19 +3,21 @@ import { listen } from "@tauri-apps/api/event";
 import { Companion } from "./components/Companion";
 import { ControlsPanel } from "./components/ControlsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { Composer } from "./components/Composer";
 import { WINDOW_SIZES, backendLog, setCompanionSize, setWindowInteractive } from "./lib/bridge";
 import { useCompanion } from "./lib/useCompanion";
 import type { CompanionEngine, CompanionState } from "./rig/engine";
 
 export default function App() {
   const engineRef = useRef<CompanionEngine | null>(null);
+  const isDev = Boolean(import.meta.env.DEV || import.meta.env.VITE_HANA_SNAPSHOT);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bubble, setBubble] = useState("");
-  /** She is parked and invisible unless a reminder fires or the user asks for her. */
-  const [visible, setVisible] = useState(false);
-  /** Opened from the menu bar: stay up until the user dismisses her. */
-  const [pinned, setPinned] = useState(false);
+  /** Visible immediately in dev; in prod parked and invisible until summoned or reminder fires. */
+  const [visible, setVisible] = useState(isDev);
+  /** Opened in dev: stay up until user dismisses her. */
+  const [pinned, setPinned] = useState(isDev);
   const [state, setState] = useState<CompanionState>("idle");
 
   // The timer owner. Every hook here just forwards to the animation engine, so the
@@ -74,6 +76,23 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setCharacter(c.settings.character);
   }, [c.settings.character]);
+
+  // Sync character scale and horizontal stage alignment
+  useEffect(() => {
+    const scale =
+      c.settings.characterSize === "compact"
+        ? 0.85
+        : c.settings.characterSize === "large"
+          ? 1.15
+          : 1.0;
+    engineRef.current?.setCharacterScale(scale);
+    engineRef.current?.setCharacterAlignment(c.settings.characterPosition);
+  }, [c.settings.characterSize, c.settings.characterPosition]);
+
+  // Ensure character always stands grounded at the bottom edge on the Dock
+  useEffect(() => {
+    engineRef.current?.setDeckHeight(0);
+  }, []);
 
   // A reminder brings up the controls so Done / Later are one click away.
   useEffect(() => {
@@ -183,80 +202,87 @@ export default function App() {
 
   return (
     <main className="overlay">
-      <Companion
-        initialCharacter={c.settings.character}
-        onReady={onReady}
-        onState={setState}
-        onBubble={setBubble}
-        onPoke={handlePoke}
-      />
-
-      {visible && (
-      <div
-        className={`drag-handle ${controlsOpen || settingsOpen ? "panel-active" : ""}`}
-        title="Hana"
-      >
-        <span>
-          Hana <i>♡</i>
-        </span>
-        <button className="mini" onClick={openSettings} title="Settings">
-          ⚙
-        </button>
-        <button
-          className="mini"
-          onClick={toggleControls}
-          title={controlsOpen ? "Close panel" : "Controls"}
-        >
-          {controlsOpen ? "✕" : "⌄"}
-        </button>
-        <button
-          className="mini"
-          onClick={() => {
-            setPinned(false);
-            setControlsOpen(false);
-            setSettingsOpen(false);
-            setVisible(false);
-          }}
-          title="Hide Hana (restore from the menu bar)"
-        >
-          ⏻
-        </button>
+      {/* Visual stage layer: Character canvas & status */}
+      <div className="stage-layer">
+        <Companion
+          initialCharacter={c.settings.character}
+          onReady={onReady}
+          onState={setState}
+          onBubble={setBubble}
+          onPoke={handlePoke}
+        />
+        {visible && c.paused && <div className="tiny-status">☾ idle pause</div>}
       </div>
-      )}
 
+      {/* Speech bubble rendered in top layer so it can NEVER be obscured by panels */}
       {visible && bubble && <div className="bubble">{bubble}</div>}
-      {visible && c.paused && <div className="tiny-status">☾ idle pause</div>}
 
-      {visible && controlsOpen && !settingsOpen && (
-        <ControlsPanel
-          active={c.active}
-          waterLeft={c.waterLeft}
-          eyeLeft={c.eyeLeft}
-          focusLeft={c.focusLeft}
-          focusRunning={c.focusRunning}
-          focusMin={c.settings.focusMin}
-          onDone={handleDone}
-          onLater={handleLater}
-          onStartFocus={c.startFocus}
-          onStopFocus={c.stopFocus}
-          onOpenSettings={openSettings}
-          onHideWindow={() => {
-            setPinned(false);
-            setControlsOpen(false);
-            setSettingsOpen(false);
-            setVisible(false);
-          }}
-          onCloseControls={() => setControlsOpen(false)}
-        />
-      )}
+      {/* Interactive deck layer: Drag header, controls panel, AI composer, and settings */}
+      <div className="deck-layer">
+        {visible && (
+          <div
+            className={`drag-handle ${controlsOpen || settingsOpen ? "panel-active" : ""}`}
+            title="Hana"
+          >
+            <span>
+              Hana <i>♡</i>
+            </span>
+            <button className="mini" onClick={openSettings} title="Settings">
+              ⚙
+            </button>
+            <button
+              className="mini"
+              onClick={toggleControls}
+              title={controlsOpen ? "Close panel" : "Controls"}
+            >
+              {controlsOpen ? "✕" : "⌄"}
+            </button>
+            <button
+              className="mini"
+              onClick={() => {
+                setPinned(false);
+                setControlsOpen(false);
+                setSettingsOpen(false);
+                setVisible(false);
+              }}
+              title="Hide Hana (restore from the menu bar)"
+            >
+              ⏻
+            </button>
+          </div>
+        )}
 
-      {visible && settingsOpen && (
-        <SettingsPanel
-          settings={c.settings}
-          onChange={c.updateSettings}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
+        {visible && controlsOpen && !settingsOpen && (
+          <ControlsPanel
+            active={c.active}
+            waterLeft={c.waterLeft}
+            eyeLeft={c.eyeLeft}
+            focusLeft={c.focusLeft}
+            focusRunning={c.focusRunning}
+            focusMin={c.settings.focusMin}
+            onDone={handleDone}
+            onLater={handleLater}
+            onStartFocus={c.startFocus}
+            onStopFocus={c.stopFocus}
+            onOpenSettings={openSettings}
+            onHideWindow={() => {
+              setPinned(false);
+              setControlsOpen(false);
+              setSettingsOpen(false);
+              setVisible(false);
+            }}
+            onCloseControls={() => setControlsOpen(false)}
+          />
+        )}
+
+        {visible && settingsOpen && (
+          <SettingsPanel
+            settings={c.settings}
+            onChange={c.updateSettings}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+      </div>
 
       <span className="sr-state" aria-live="polite">
         {state}

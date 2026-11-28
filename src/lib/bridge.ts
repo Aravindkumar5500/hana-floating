@@ -9,9 +9,9 @@ import {
 export const WINDOW_SIZES = {
   /** Parked: a few transparent pixels in the corner. See CompanionEngine.setDormant. */
   dormant: { width: 4, height: 4 },
-  bare: { width: 260, height: 320 },
-  controls: { width: 260, height: 460 },
-  settings: { width: 260, height: 620 },
+  bare: { width: 280, height: 340 },
+  controls: { width: 320, height: 620 },
+  settings: { width: 320, height: 640 },
 } as const;
 
 export interface Rect {

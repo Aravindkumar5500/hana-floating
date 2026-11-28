@@ -35,6 +35,35 @@ select {
   overflow: visible;
 }
 
+/* Stage layer: Character canvas, speech bubbles, particles */
+.stage-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.stage-layer .hana-canvas {
+  pointer-events: auto;
+}
+
+.stage-layer .bubble,
+.stage-layer .tiny-status {
+  pointer-events: auto;
+}
+
+/* Deck layer: Header strip, controls panel, AI composer, settings */
+.deck-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.deck-layer > * {
+  pointer-events: auto;
+}
+
 /* The character. Fills the window; she stands at the bottom edge. */
 .hana-canvas {
   position: absolute;
@@ -105,34 +134,38 @@ select {
   border-color: #ffffff44;
 }
 
-/* Speech bubble, anchored above her head and inside the window so it never clips. */
+/* Speech bubble, anchored above her head with high contrast and crystal-clear readability */
 .bubble {
   position: absolute;
-  z-index: 4;
+  z-index: 50;
   left: 50%;
-  bottom: 212px;
+  bottom: 232px;
   transform: translateX(-50%);
-  max-width: 232px;
+  max-width: 260px;
   text-align: center;
-  line-height: 1.35;
-  background: #fff1f5;
-  color: #6a3c55;
-  padding: 7px 10px;
-  border-radius: 12px;
+  line-height: 1.45;
+  background: #ffffff;
+  color: #2b1120;
+  padding: 8px 14px;
+  border-radius: 13px;
   font-size: 11px;
-  font-weight: 700;
-  box-shadow: 0 6px 20px #0004;
+  font-weight: 600;
+  border: 1.5px solid #f2abc5bb;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   animation: bubble-in 0.22s ease-out;
+  pointer-events: auto;
 }
 
 .bubble:after {
   content: "";
   position: absolute;
-  left: calc(50% - 5px);
-  bottom: -5px;
+  left: calc(50% - 6px);
+  bottom: -6px;
   width: 10px;
   height: 10px;
-  background: #fff1f5;
+  background: #ffffff;
+  border-right: 1.5px solid #f2abc5bb;
+  border-bottom: 1.5px solid #f2abc5bb;
   transform: rotate(45deg);
 }
 
@@ -158,6 +191,8 @@ select {
   left: 6px;
   right: 6px;
   top: 40px;
+  max-height: calc(100% - 320px);
+  overflow-y: auto;
   padding: 10px;
   border: 1px solid #ffffff20;
   border-radius: 14px;
@@ -254,6 +289,133 @@ select {
   margin: 10px 0 0;
 }
 
+/* Firebase Auth Section */
+.auth-box {
+  background: #1c1624c9;
+  border: 1px solid #ffffff18;
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.auth-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.auth-link-btn {
+  background: transparent;
+  border: none;
+  color: #f2abc5;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.auth-link-btn:hover {
+  color: #ffd6e4;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-input {
+  background: #32283e;
+  border: 1px solid #ffffff24;
+  border-radius: 6px;
+  color: #fff;
+  font-size: 11px;
+  padding: 5px 7px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.auth-input:focus {
+  border-color: #f2abc5;
+}
+
+.auth-btn {
+  border: none;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.auth-btn.primary {
+  background: #f2abc5;
+  color: #573347;
+}
+
+.auth-btn.secondary {
+  background: #ffffff18;
+  color: #eee;
+  border: 1px solid #ffffff22;
+}
+
+.auth-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.auth-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.auth-user-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.auth-badge {
+  background: #1b4b3b;
+  color: #8bf0ca;
+  font-size: 8px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.auth-email {
+  font-size: 10px;
+  color: #e5d8ea;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.auth-status {
+  font-size: 10px;
+  color: #bbb;
+  text-align: center;
+  padding: 6px 0;
+}
+
+.auth-error {
+  background: #471a25;
+  border: 1px solid #ff7b9244;
+  color: #ffb3c0;
+  font-size: 9px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
 /* Screen-reader-only state announcement; also handy when debugging the state machine. */
 .sr-state {
   position: absolute;
@@ -272,4 +434,175 @@ select {
     opacity: 1;
     transform: translate(-50%, 0);
   }
+}
+
+/* AI Assistant Composer Deck */
+.composer-deck {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #ffffff18;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.composer-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  background: #191422b8;
+  border-radius: 6px;
+  font-size: 9px;
+  color: #f2abc5;
+}
+
+.status-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f2abc5;
+  animation: pulse-dot 1.2s infinite ease-in-out;
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.status-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-cancel-btn {
+  background: transparent;
+  border: none;
+  color: #ff9fb2;
+  font-size: 9px;
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+.composer-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.composer-voice-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid #ffffff24;
+  background: #392f44;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.composer-voice-btn.active {
+  background: #f2abc5;
+  color: #431f32;
+  box-shadow: 0 0 10px #f2abc588;
+  border-color: #ffd2e2;
+}
+
+.composer-input {
+  flex: 1;
+  height: 26px;
+  background: #32283e;
+  border: 1px solid #ffffff24;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 11px;
+  padding: 0 8px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  transition: border-color 0.15s;
+}
+
+.composer-input:focus {
+  border-color: #f2abc5;
+}
+
+.composer-input:disabled {
+  opacity: 0.6;
+}
+
+.composer-send-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: none;
+  background: #f2abc5;
+  color: #573347;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.15s, transform 0.1s;
+}
+
+.composer-send-btn:hover:not(:disabled) {
+  opacity: 0.9;
+  transform: translateX(1px);
+}
+
+.composer-send-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.composer-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.composer-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-chip {
+  background: #ffffff10;
+  border: 1px solid #ffffff15;
+  border-radius: 6px;
+  color: #d8cadb;
+  font-size: 9px;
+  padding: 3px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.composer-chip:hover:not(:disabled) {
+  background: #ffffff20;
+  color: #fff;
+  border-color: #f2abc555;
+}
+
+.composer-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }

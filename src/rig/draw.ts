@@ -94,6 +94,52 @@ function capsule(
 }
 
 /**
+ * Draws an articulated anime chibi hand oriented along the forearm direction.
+ * Flows seamlessly from the wrist with natural palm curvature, thumb notch, and soft fingertip taper.
+ */
+function drawHand(
+  ctx: CanvasRenderingContext2D,
+  tip: Vec2,
+  angle: number,
+  fill: string,
+  ink: string,
+  isFar = false,
+  isRight = true,
+) {
+  ctx.save();
+  ctx.translate(tip.x, tip.y);
+  ctx.rotate(angle);
+  const side = isRight ? 1 : -1;
+  const s = isFar ? 0.88 : 1.0;
+
+  // Natural anime chibi hand pointing downwards along forearm
+  ctx.beginPath();
+  ctx.moveTo(-2.8 * s, 0.5 * s);
+  // Outer side of hand
+  ctx.quadraticCurveTo(-3.6 * s, -3.2 * s, -1.8 * s, -5.6 * s);
+  // Cute rounded fingers tip
+  ctx.quadraticCurveTo(0, -6.8 * s, 1.8 * s, -5.6 * s);
+  // Inner side of palm
+  ctx.quadraticCurveTo(3.2 * side * s, -3.6 * s, 2.4 * side * s, -1.5 * s);
+  // Subtle thumb notch
+  ctx.quadraticCurveTo(4.2 * side * s, -0.6 * s, 3.4 * side * s, 1.0 * s);
+  ctx.quadraticCurveTo(1.6 * side * s, 1.6 * s, -2.8 * s, 0.5 * s);
+  ctx.closePath();
+  fillPath(ctx, fill, ink, 1.4);
+
+  // Subtle finger separation crease
+  ctx.beginPath();
+  ctx.moveTo(0, -3.8 * s);
+  ctx.lineTo(0, -5.4 * s);
+  ctx.strokeStyle = shade(fill, 0.82);
+  ctx.lineWidth = 1.0;
+  ctx.lineCap = "round";
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
  * Draws a two-bone organic limb (origin -> joint -> tip) as a single seamless contour.
  * Prevents horizontal stroke cut lines across the elbow or knee.
  */
@@ -197,58 +243,106 @@ function strand(
 }
 
 function backHair(ctx: CanvasRenderingContext2D, head: Vec2, r: number, p: Pose, pal: Palette) {
-  // A rounded mass behind the head, hanging to just below the chin. Control points go
-  // UP from the head centre (+y), which is what the broken version got backwards.
+  // Layered silky mass behind the head with soft tapered ends framing the neck and shoulders
+  const sway = p.hairSway * 5;
   ctx.beginPath();
-  ctx.moveTo(head.x - r * 1.04, head.y + r * 0.1);
+  ctx.moveTo(head.x - r * 1.05, head.y + r * 0.1);
   ctx.bezierCurveTo(
-    head.x - r * 1.2, head.y + r * 1.15,
-    head.x + r * 1.2, head.y + r * 1.15,
-    head.x + r * 1.04, head.y + r * 0.1,
+    head.x - r * 1.25, head.y + r * 1.18,
+    head.x + r * 1.25, head.y + r * 1.18,
+    head.x + r * 1.05, head.y + r * 0.1,
+  );
+  // Flowing bottom edge with soft multi-tuft silhouettes
+  ctx.bezierCurveTo(
+    head.x + r * 1.15 + sway, head.y - r * 0.65,
+    head.x + r * 0.65 + sway * 1.2, head.y - r * 1.05,
+    head.x + r * 0.25 + sway, head.y - r * 0.95,
+  );
+  ctx.quadraticCurveTo(
+    head.x + sway, head.y - r * 1.08,
+    head.x - r * 0.25 + sway, head.y - r * 0.95,
   );
   ctx.bezierCurveTo(
-    head.x + r * 1.1, head.y - r * 0.95 + p.hairSway * 4,
-    head.x - r * 1.1, head.y - r * 0.95 - p.hairSway * 4,
-    head.x - r * 1.04, head.y + r * 0.1,
+    head.x - r * 0.65 + sway * 1.2, head.y - r * 1.05,
+    head.x - r * 1.15 + sway, head.y - r * 0.65,
+    head.x - r * 1.05, head.y + r * 0.1,
   );
   ctx.closePath();
   fillPath(ctx, pal.hairDark, pal.hairDark, 1.6);
 }
 
 function hairCap(ctx: CanvasRenderingContext2D, head: Vec2, r: number, p: Pose, pal: Palette) {
-  // Cap over the crown, with a fringe whose underside zig-zags across the forehead.
+  // Cap over crown
   ctx.beginPath();
-  ctx.moveTo(head.x - r * 1.03, head.y + r * 0.05);
+  ctx.moveTo(head.x - r * 1.04, head.y + r * 0.05);
   ctx.bezierCurveTo(
-    head.x - r * 1.06, head.y + r * 0.85,
-    head.x - r * 0.5, head.y + r * 1.2,
-    head.x, head.y + r * 1.18,
+    head.x - r * 1.08, head.y + r * 0.9,
+    head.x - r * 0.52, head.y + r * 1.22,
+    head.x, head.y + r * 1.2,
   );
   ctx.bezierCurveTo(
-    head.x + r * 0.5, head.y + r * 1.2,
-    head.x + r * 1.06, head.y + r * 0.85,
-    head.x + r * 1.03, head.y + r * 0.05,
+    head.x + r * 0.52, head.y + r * 1.22,
+    head.x + r * 1.08, head.y + r * 0.9,
+    head.x + r * 1.04, head.y + r * 0.05,
   );
-  // Fringe underside (right to left), dipping onto the forehead.
-  ctx.lineTo(head.x + r * 0.72, head.y + r * 0.2);
-  ctx.lineTo(head.x + r * 0.4, head.y + r * 0.46);
-  ctx.lineTo(head.x + r * 0.12, head.y + r * 0.18);
-  ctx.lineTo(head.x - r * 0.2, head.y + r * 0.48);
-  ctx.lineTo(head.x - r * 0.52, head.y + r * 0.22);
-  ctx.lineTo(head.x - r * 0.76, head.y + r * 0.44);
-  ctx.closePath();
-  fillPath(ctx, pal.hair, pal.hairDark, 2.0);
 
-  // Glossy highlight band across the crown.
+  // Soft flowing anime bangs with curved tapering locks instead of straight zigzags
+  const sway = p.hairSway * 1.2;
+  // Right side fringe lock
+  ctx.quadraticCurveTo(head.x + r * 0.85, head.y + r * 0.45, head.x + r * 0.72 + sway, head.y + r * 0.12);
+  ctx.quadraticCurveTo(head.x + r * 0.62 + sway, head.y + r * 0.38, head.x + r * 0.42 + sway, head.y + r * 0.42);
+  // Center-right lock
+  ctx.quadraticCurveTo(head.x + r * 0.3 + sway, head.y + r * 0.2, head.x + r * 0.18 + sway, head.y + r * 0.15);
+  ctx.quadraticCurveTo(head.x + r * 0.08 + sway, head.y + r * 0.35, head.x - r * 0.04 + sway, head.y + r * 0.44);
+  // Center-left lock
+  ctx.quadraticCurveTo(head.x - r * 0.18 + sway, head.y + r * 0.22, head.x - r * 0.32 + sway, head.y + r * 0.16);
+  ctx.quadraticCurveTo(head.x - r * 0.48 + sway, head.y + r * 0.36, head.x - r * 0.62 + sway, head.y + r * 0.4);
+  // Left side fringe lock
+  ctx.quadraticCurveTo(head.x - r * 0.8 + sway, head.y + r * 0.25, head.x - r * 1.04, head.y + r * 0.05);
+
+  ctx.closePath();
+  fillPath(ctx, pal.hair, pal.hairDark, 1.8);
+
+  // Anime "Tenshi no Wa" (Angel Ring) hair highlight band
   ctx.save();
-  ctx.globalAlpha = 0.45;
   ctx.beginPath();
-  ctx.moveTo(head.x - r * 0.56, head.y + r * 0.78);
-  ctx.quadraticCurveTo(head.x, head.y + r * 0.98, head.x + r * 0.56, head.y + r * 0.76);
+  ctx.moveTo(head.x - r * 0.65, head.y + r * 0.76);
+  ctx.quadraticCurveTo(head.x, head.y + r * 0.96, head.x + r * 0.65, head.y + r * 0.74);
   ctx.strokeStyle = pal.hairLight;
-  ctx.lineWidth = 4.2;
+  ctx.lineWidth = 4.5;
   ctx.lineCap = "round";
   ctx.stroke();
+
+  // Subtle sparkling highlight notches across the crown
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.8;
+  for (const hx of [-r * 0.32, -r * 0.08, r * 0.15, r * 0.38]) {
+    ctx.beginPath();
+    ctx.moveTo(head.x + hx - 2, head.y + r * 0.82);
+    ctx.lineTo(head.x + hx + 2, head.y + r * 0.82);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Cute Ahoge (expressive cowlick strand swaying from crown)
+  ctx.save();
+  ctx.beginPath();
+  const ahogeRoot = { x: head.x - r * 0.02, y: head.y + r * 1.18 };
+  const ahogeTip = {
+    x: head.x + r * 0.25 + p.hairSway * 8 + Math.sin(p.hairPhase * 2) * 2,
+    y: head.y + r * 1.48 + Math.abs(p.hairSway) * 2,
+  };
+  ctx.moveTo(ahogeRoot.x, ahogeRoot.y);
+  ctx.quadraticCurveTo(
+    head.x - r * 0.2 + p.hairSway * 4, head.y + r * 1.45,
+    ahogeTip.x, ahogeTip.y,
+  );
+  ctx.quadraticCurveTo(
+    head.x + r * 0.05 + p.hairSway * 3, head.y + r * 1.32,
+    ahogeRoot.x + 3, ahogeRoot.y - 2,
+  );
+  ctx.closePath();
+  fillPath(ctx, pal.hair, pal.hairDark, 1.6);
   ctx.restore();
 }
 
@@ -403,34 +497,92 @@ function hairStyle(
   const pal = look.palette;
   switch (look.hairStyle) {
     case "twintails": {
-      // Two tails, one behind the head and one in front, so she reads in 3/4 view.
       const side = layer === "back" ? -1 : 1;
-      const root = { x: head.x + side * r * 0.9, y: head.y + r * 0.18 };
-      strand(ctx, root, side, p, pal, [
-        { len: 21, ang: 0.34, w: 9.5 },
-        { len: 19, ang: 0.1, w: 7 },
-        { len: 15, ang: 0.08, w: 4.2 },
-      ]);
+      const root = { x: head.x + side * r * 0.92, y: head.y + r * 0.22 };
+      const sway = p.hairSway * 6 * side;
+
+      // Silky anime pigtail flowing down and flaring softly at the tip
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(root.x - side * 5, root.y);
+      ctx.bezierCurveTo(
+        root.x + side * 18 + sway * 0.5, root.y - 15,
+        root.x + side * 22 + sway, root.y - 45,
+        root.x + side * 12 + sway * 1.2, root.y - 68,
+      );
+      // Tapered tip
+      ctx.quadraticCurveTo(
+        root.x + side * 8 + sway * 1.1, root.y - 74,
+        root.x + side * 2 + sway * 1.1, root.y - 62,
+      );
+      // Inner contour back to root
+      ctx.bezierCurveTo(
+        root.x + side * 6 + sway * 0.8, root.y - 42,
+        root.x - side * 2 + sway * 0.3, root.y - 20,
+        root.x - side * 5, root.y,
+      );
+      ctx.closePath();
+      fillPath(ctx, layer === "back" ? pal.hairDark : pal.hair, pal.hairDark, 1.8);
+
+      // Silky sheen line
+      ctx.beginPath();
+      ctx.moveTo(root.x + side * 4, root.y - 6);
+      ctx.quadraticCurveTo(root.x + side * 14 + sway * 0.7, root.y - 35, root.x + side * 8 + sway, root.y - 58);
+      ctx.strokeStyle = pal.hairLight;
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+
       if (layer === "front") {
-        // Draw ribbons on BOTH tails on the front layer so both clips are visible and symmetrical!
         for (const s of [-1, 1] as const) {
-          const rib = { x: head.x + s * r * 0.88, y: head.y + r * 0.18 };
-          ellipse(ctx, rib.x, rib.y, 7, 5.2, s * 0.35);
-          fillPath(ctx, pal.ribbon, pal.ink, 1.5);
-          ellipse(ctx, rib.x, rib.y + 1, 3.5, 2.2, s * 0.35);
-          fillPath(ctx, "#ffffff66");
+          const rib = { x: head.x + s * r * 0.92, y: head.y + r * 0.22 };
+          ellipse(ctx, rib.x, rib.y, 7.5, 5.5, s * 0.35);
+          fillPath(ctx, pal.ribbon, pal.ink, 1.6);
+          ellipse(ctx, rib.x, rib.y + 1, 3.8, 2.4, s * 0.35);
+          fillPath(ctx, "#ffffff88");
         }
       }
       break;
     }
     case "bob": {
       if (layer !== "back") {
-        // Two short side locks framing the cheeks.
+        // Continuous, graceful flowing anime side locks framing the cheeks
         for (const side of [-1, 1] as const) {
-          strand(ctx, { x: head.x + side * r * 0.95, y: head.y + r * 0.1 }, side, p, pal, [
-            { len: 20, ang: 0.16, w: 8 },
-            { len: 13, ang: 0.07, w: 5 },
-          ]);
+          const rootX = head.x + side * r * 0.92;
+          const rootY = head.y + r * 0.22;
+          const sway = p.hairSway * 4 * side;
+          const tipX = head.x + side * (r * 0.74) + sway;
+          const tipY = head.y - r * 0.84;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(rootX - side * 4, rootY);
+          // Outer sweeping curve past cheek
+          ctx.bezierCurveTo(
+            rootX + side * 8 + sway * 0.5, head.y - r * 0.1,
+            tipX + side * 8, head.y - r * 0.52,
+            tipX, tipY,
+          );
+          // Inner tapering curve hugging jawline
+          ctx.bezierCurveTo(
+            tipX - side * 4, head.y - r * 0.48,
+            rootX - side * 8 + sway * 0.3, head.y - r * 0.1,
+            rootX - side * 4, rootY,
+          );
+          ctx.closePath();
+          fillPath(ctx, pal.hair, pal.hairDark, 1.8);
+
+          // Inner silky highlight line
+          ctx.beginPath();
+          ctx.moveTo(rootX + side * 1, rootY - 4);
+          ctx.quadraticCurveTo(rootX + side * 4, head.y - r * 0.25, tipX + side * 1, tipY + 6);
+          ctx.strokeStyle = pal.hairLight;
+          ctx.lineWidth = 1.8;
+          ctx.lineCap = "round";
+          ctx.stroke();
+
+          ctx.restore();
         }
       }
       break;
@@ -541,33 +693,41 @@ function drawFace(
 
   // Ears.
   for (const side of [-1, 1] as const) {
-    ellipse(ctx, head.x + side * r * 0.93, head.y - r * 0.02, 5, 8);
-    fillPath(ctx, pal.skin, pal.ink, 1.7);
+    ellipse(ctx, head.x + side * r * 0.93, head.y - r * 0.04, 4.8, 7.8);
+    fillPath(ctx, pal.skin, pal.ink, 1.5);
   }
 
-  // Face: a soft egg, widest at the cheeks, narrowing to a small rounded chin BELOW
-  // the centre (head.y - r) with the crown ABOVE it (head.y + r).
+  // Face: soft anime silhouette, rounded youthful cheeks, delicate curved chin
   ctx.beginPath();
-  ctx.moveTo(head.x, head.y - r * 1.0); // chin
+  ctx.moveTo(head.x, head.y - r * 0.96); // chin
   ctx.bezierCurveTo(
-    head.x + r * 0.62, head.y - r * 0.92,
-    head.x + r * 1.0, head.y - r * 0.2,
-    head.x + r * 0.98, head.y + r * 0.26,
+    head.x + r * 0.46, head.y - r * 0.94,
+    head.x + r * 0.94, head.y - r * 0.32,
+    head.x + r * 0.96, head.y + r * 0.22,
   );
   ctx.bezierCurveTo(
-    head.x + r * 0.94, head.y + r * 0.98,
-    head.x - r * 0.94, head.y + r * 0.98,
-    head.x - r * 0.98, head.y + r * 0.26,
+    head.x + r * 0.92, head.y + r * 0.96,
+    head.x - r * 0.92, head.y + r * 0.96,
+    head.x - r * 0.96, head.y + r * 0.22,
   );
   ctx.bezierCurveTo(
-    head.x - r * 1.0, head.y - r * 0.2,
-    head.x - r * 0.62, head.y - r * 0.92,
-    head.x, head.y - r * 1.0,
+    head.x - r * 0.94, head.y - r * 0.32,
+    head.x - r * 0.46, head.y - r * 0.94,
+    head.x, head.y - r * 0.96,
   );
   ctx.closePath();
-  fillPath(ctx, pal.skin, pal.ink, 2.2);
+  fillPath(ctx, pal.skin, pal.ink, 1.6);
 
-  // Eyes sit low on the face — a big part of why chibi faces read as cute.
+  // Soft ambient chin shading
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(head.x, head.y - r * 0.93, r * 0.32, r * 0.1, 0, 0, Math.PI * 2);
+  ctx.fillStyle = shade(pal.skinShade, 0.95);
+  ctx.globalAlpha = 0.35;
+  ctx.fill();
+  ctx.restore();
+
+  // Eyes sit low on the face — authentic cute anime proportions
   const eyeY = head.y - r * 0.2;
   const open = Math.max(0, Math.min(1.2, p.eyesOpen));
   const lx = p.lookX * facing;
@@ -577,43 +737,111 @@ function drawFace(
 
   for (const side of [-1, 1] as const) {
     const ex = head.x + side * eyeDX;
-    if (eyeH < r * 0.035) {
-      // Closed: a happy upward arc, not a flat line.
+    if (eyeH < r * 0.04) {
+      // Closed: curved anime smiling eye with cute outer flick
       ctx.beginPath();
-      ctx.moveTo(ex - eyeW, eyeY - 1);
-      ctx.quadraticCurveTo(ex, eyeY + r * 0.1, ex + eyeW, eyeY - 1);
+      ctx.moveTo(ex - eyeW * 1.05, eyeY - 1);
+      ctx.quadraticCurveTo(ex, eyeY + r * 0.12, ex + eyeW * 1.05, eyeY - 1);
+      ctx.lineTo(ex + eyeW * (side === 1 ? 1.3 : 1.1), eyeY + 1.2);
       ctx.strokeStyle = pal.eye;
-      ctx.lineWidth = 2.3;
+      ctx.lineWidth = 2.4;
       ctx.lineCap = "round";
       ctx.stroke();
       continue;
     }
-    // Sclera.
+
+    // Sclera with soft top eyelid shadow
+    ctx.save();
     ellipse(ctx, ex, eyeY, eyeW, eyeH);
-    fillPath(ctx, "#fffdfe", pal.ink, 1.4);
-    // Iris.
-    const ix = ex + lx * eyeW * 0.3;
-    const iy = eyeY + p.lookY * eyeH * 0.26;
-    ellipse(ctx, ix, iy, eyeW * 0.74, eyeH * 0.86);
-    fillPath(ctx, pal.eye);
-    // Lower glow + two highlights: makes the eye look wet instead of flat.
-    ellipse(ctx, ix, iy - eyeH * 0.32, eyeW * 0.5, eyeH * 0.32);
-    fillPath(ctx, pal.eyeGlow);
-    ellipse(ctx, ix - eyeW * 0.3, iy + eyeH * 0.34, eyeW * 0.26, eyeH * 0.24);
+    ctx.clip();
     fillPath(ctx, "#ffffff");
-    ellipse(ctx, ix + eyeW * 0.34, iy - eyeH * 0.3, eyeW * 0.14, eyeH * 0.13);
-    fillPath(ctx, "#ffffff");
-    // Upper lash line, above the eye.
+    ctx.fillStyle = "#dde4ed";
+    ctx.fillRect(ex - eyeW, eyeY + eyeH * 0.22, eyeW * 2, eyeH); // upper sclera shadow
+    ctx.restore();
+
+    // Sclera delicate outline
+    ellipse(ctx, ex, eyeY, eyeW, eyeH);
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Iris (nested clipped anime eye)
+    ctx.save();
+    ellipse(ctx, ex, eyeY, eyeW, eyeH);
+    ctx.clip();
+
+    const ix = ex + lx * eyeW * 0.28;
+    const iy = eyeY + p.lookY * eyeH * 0.24;
+    const irW = eyeW * 0.78;
+    const irH = eyeH * 0.88;
+
+    // 1. Multi-stop iris gradient: dark jewel tone -> rich color -> luminous bottom
+    const irisGrad = ctx.createLinearGradient(ix, iy + irH, ix, iy - irH);
+    irisGrad.addColorStop(0, shade(pal.eye, 0.45));
+    irisGrad.addColorStop(0.55, pal.eye);
+    irisGrad.addColorStop(1, pal.eyeGlow);
+    ellipse(ctx, ix, iy, irW, irH);
+    ctx.fillStyle = irisGrad;
+    ctx.fill();
+
+    // 2. Luminous crescent reflection along bottom of iris
     ctx.beginPath();
-    ctx.moveTo(ex - eyeW * 1.1, eyeY + eyeH * 0.55);
-    ctx.quadraticCurveTo(ex, eyeY + eyeH * 1.45, ex + eyeW * 1.1, eyeY + eyeH * 0.55);
+    ctx.ellipse(ix, iy - irH * 0.38, irW * 0.65, irH * 0.32, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.eyeGlow;
+    ctx.fill();
+
+    // 3. Pupil (deep oval centered at upper middle)
+    ellipse(ctx, ix, iy + irH * 0.1, irW * 0.42, irH * 0.46);
+    ctx.fillStyle = shade(pal.eye, 0.25);
+    ctx.fill();
+
+    // 4. Primary Specular Catchlight (bold white tilted oval)
+    ctx.save();
+    ctx.translate(ix - irW * 0.28, iy + irH * 0.32);
+    ctx.rotate(-0.35);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, irW * 0.28, irH * 0.38, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.restore();
+
+    // 5. Secondary Specular Catchlight (soft smaller bounce sparkle at lower-right)
+    ctx.beginPath();
+    ctx.ellipse(ix + irW * 0.32, iy - irH * 0.28, irW * 0.16, irH * 0.16, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffffdd";
+    ctx.fill();
+
+    ctx.restore(); // end eye clip
+
+    // Winged Upper Lash Line
+    const wingX = ex + (side === 1 ? eyeW * 1.3 : -eyeW * 1.3);
+    const wingY = eyeY + eyeH * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(ex - side * eyeW * 0.9, eyeY + eyeH * 0.4);
+    ctx.quadraticCurveTo(ex, eyeY + eyeH * 1.25, wingX, wingY);
     ctx.strokeStyle = pal.eye;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.8;
     ctx.lineCap = "round";
+    ctx.stroke();
+
+    // Double Eyelid Crease
+    ctx.beginPath();
+    ctx.moveTo(ex - eyeW * 0.65, eyeY + eyeH * 1.35);
+    ctx.quadraticCurveTo(ex, eyeY + eyeH * 1.55, ex + eyeW * 0.7, eyeY + eyeH * 1.38);
+    ctx.strokeStyle = shade(pal.eye, 0.6);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Delicate Lower Lash Line
+    ctx.beginPath();
+    ctx.moveTo(ex - eyeW * 0.4, eyeY - eyeH * 0.95);
+    ctx.quadraticCurveTo(ex, eyeY - eyeH * 1.05, ex + eyeW * 0.55, eyeY - eyeH * 0.95);
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.2;
     ctx.stroke();
   }
 
-  // Brows, above the eyes.
+  // Brows, above the eyes
   for (const side of [-1, 1] as const) {
     const bx = head.x + side * eyeDX;
     const by = eyeY + r * 0.42 + p.brow * r * 0.07;
@@ -621,7 +849,7 @@ function drawFace(
     ctx.moveTo(bx - eyeW * 0.9, by - p.brow * 1.3 * side);
     ctx.quadraticCurveTo(bx, by + r * 0.05, bx + eyeW * 0.9, by + p.brow * 1.3 * side);
     ctx.strokeStyle = pal.hairDark;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.9;
     ctx.lineCap = "round";
     ctx.stroke();
 
@@ -635,13 +863,37 @@ function drawFace(
     }
   }
 
-  // Blush, below and outside the eyes.
+  // Cute anime nose: tiny delicate shadow dot
+  if (!look.features.blueNose) {
+    ctx.save();
+    ctx.fillStyle = shade(pal.skinShade, 0.88);
+    ctx.beginPath();
+    ctx.ellipse(head.x + facing * 0.8, head.y - r * 0.42, 1.3, 1.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Anime Blush (Kyoto Animation Style): soft airbrush glow + parallel cute blush lines
   if (p.blush > 0.02) {
     ctx.save();
-    ctx.globalAlpha = Math.min(0.8, p.blush * 0.8);
+    ctx.globalAlpha = Math.min(0.85, p.blush * 0.85);
     for (const side of [-1, 1] as const) {
-      ellipse(ctx, head.x + side * r * 0.66, eyeY - r * 0.3, r * 0.19, r * 0.1);
+      const bx = head.x + side * r * 0.62;
+      const by = eyeY - r * 0.26;
+      // Soft airbrush oval
+      ellipse(ctx, bx, by, r * 0.22, r * 0.11);
       fillPath(ctx, pal.blush);
+      // Three fine diagonal blush lines (//)
+      ctx.strokeStyle = pal.mouth;
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = "round";
+      for (let i = -1; i <= 1; i++) {
+        const lx = bx + i * 3.5;
+        ctx.beginPath();
+        ctx.moveTo(lx - 2.2, by - 2.8);
+        ctx.lineTo(lx + 2.2, by + 2.8);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -721,9 +973,17 @@ function drawFace(
   } else {
     const my = head.y - r * 0.62;
     const mw = r * 0.1 + p.mouthOpen * r * 0.1;
-    if (p.mouthOpen > 0.12) {
-      ellipse(ctx, head.x, my, mw, r * 0.05 + p.mouthOpen * r * 0.11);
+    if (p.mouthOpen > 0.08) {
+      const mh = r * 0.06 + p.mouthOpen * r * 0.14;
+      ellipse(ctx, head.x, my, mw, mh);
       fillPath(ctx, pal.mouth, pal.ink, 1.3);
+      // Cute pink tongue curve at bottom of open mouth
+      ctx.save();
+      ctx.beginPath();
+      ellipse(ctx, head.x, my - mh * 0.3, mw * 0.68, mh * 0.5);
+      ctx.fillStyle = "#ff98aa";
+      ctx.fill();
+      ctx.restore();
     } else {
       const curve = p.smile * r * 0.12;
       ctx.beginPath();
@@ -733,6 +993,12 @@ function drawFace(
       ctx.lineWidth = 1.9;
       ctx.lineCap = "round";
       ctx.stroke();
+
+      // Delicate lower lip catchlight
+      ctx.beginPath();
+      ctx.arc(head.x, my - curve * 1.15, 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffffaa";
+      ctx.fill();
     }
   }
 
@@ -1741,8 +2007,52 @@ export function drawHana(
     hip.x + 14, hip.y + 12,
   );
   ctx.closePath();
-  if (skirted) fillPath(ctx, pal.dress, pal.ink, 2.1);
-  else ctx.beginPath(); // discard the skirt path for trousers/bodysuit
+  if (skirted) {
+    fillPath(ctx, pal.dress, pal.ink, 2.1);
+
+    // Delicate white lace / ruffled petticoat peeking along hemline
+    ctx.save();
+    ctx.beginPath();
+    const hemY = hip.y - 18;
+    const hemL = hip.x - 22 * flare + p.skirtSway * 10;
+    const hemR = hip.x + 22 * flare + p.skirtSway * 10;
+    ctx.moveTo(hemL, hemY);
+    for (let i = 0; i < 7; i++) {
+      const t1 = i / 7;
+      const t2 = (i + 1) / 7;
+      const x2 = hemL + (hemR - hemL) * t2;
+      const midX = (hemL + (hemR - hemL) * t1 + x2) / 2;
+      const dipY = hemY - 2.8 - (1 - Math.abs(t1 - 0.5) * 2) * 1.5;
+      ctx.quadraticCurveTo(midX, dipY, x2, hemY);
+    }
+    ctx.strokeStyle = "#ffffffdd";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+
+    // 3D Anime Pleat folds: alternating shadow creases and subtle highlight ridges
+    const pleatFolds = [-0.65, -0.35, 0, 0.35, 0.65];
+    for (const pf of pleatFolds) {
+      const topX = hip.x + pf * 11;
+      const botX = hip.x + pf * 21 * flare + p.skirtSway * 10;
+      // Shadow crease
+      ctx.beginPath();
+      ctx.moveTo(topX, hip.y + 10);
+      ctx.quadraticCurveTo((topX + botX) / 2 + p.skirtSway * 3, hip.y - 4, botX, hip.y - 17);
+      ctx.strokeStyle = shade(pal.dress, 0.82);
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      // Highlight ridge right beside the crease
+      ctx.beginPath();
+      ctx.moveTo(topX + 1.5, hip.y + 9);
+      ctx.quadraticCurveTo((topX + botX) / 2 + p.skirtSway * 3 + 1.5, hip.y - 4, botX + 2, hip.y - 17);
+      ctx.strokeStyle = pal.dressLight;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
+  } else {
+    ctx.beginPath(); // discard the skirt path for trousers/bodysuit
+  }
 
   if (look.outfit === "shorts") {
     for (const side of [-1, 1] as const) {
@@ -1827,6 +2137,14 @@ export function drawHana(
     shade(pal.skin, 0.9),
     pal.ink,
   );
+
+  // Soft chin cast shadow on upper neck for anatomical depth
+  ctx.save();
+  ctx.beginPath();
+  ellipse(ctx, head.x, head.y - r * 0.84, 5.2, 2.2);
+  ctx.fillStyle = pal.skinShade;
+  ctx.fill();
+  ctx.restore();
 
   if (look.outfit === "vest") {
     // Luffy's red sleeveless open vest over bare chest
@@ -1975,8 +2293,12 @@ export function drawHana(
   // #ffdccb into muddy brown #ccb0a2, which reads as a different material.
   const farSkin = pal.skinShade;
   drawLimb(ctx, sl, armL.joint, armL.tip, 6.5, 5.5, 4.2, farSkin, pal.ink, boxy);
-  ellipse(ctx, armL.tip.x, armL.tip.y, 4.4, 4.4);
-  fillPath(ctx, farSkin, pal.ink, 1.6);
+  if (boxy) {
+    ellipse(ctx, armL.tip.x, armL.tip.y, 4.4, 4.4);
+    fillPath(ctx, farSkin, pal.ink, 1.6);
+  } else {
+    drawHand(ctx, armL.tip, armL.tipAngle, farSkin, pal.ink, true, false);
+  }
 
   // --- head (tilts as one unit) ---
   ctx.save();
@@ -2012,8 +2334,12 @@ export function drawHana(
     fillPath(ctx, pal.dress, pal.ink, 1.8);
   }
   drawLimb(ctx, sr, armR.joint, armR.tip, 7, 5.8, 4.4, pal.skin, pal.ink, boxy);
-  ellipse(ctx, armR.tip.x, armR.tip.y, 4.6, 4.6);
-  fillPath(ctx, pal.skin, pal.ink, 1.6);
+  if (boxy) {
+    ellipse(ctx, armR.tip.x, armR.tip.y, 4.6, 4.6);
+    fillPath(ctx, pal.skin, pal.ink, 1.6);
+  } else {
+    drawHand(ctx, armR.tip, armR.tipAngle, pal.skin, pal.ink, false, true);
+  }
 
   if (p.cupTilt > 0.02) drawGlass(ctx, armR.tip, p.cupTilt, pal);
 
