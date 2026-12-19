@@ -180,10 +180,6 @@ export async function planMuseGoal(
         const status = await checkOllamaStatus(settings.ollamaUrl);
         if (!status.running) return fallback;
       }
-      const apiKey =
-        settings.aiProvider === "gemini" || settings.aiProvider === "groq" || settings.aiProvider === "openrouter"
-          ? settings.byokKeys[settings.aiProvider] ?? null
-          : null;
       const model =
         settings.aiProvider === "ollama"
           ? settings.ollamaModel
@@ -198,7 +194,6 @@ export async function planMuseGoal(
           provider: settings.aiProvider,
           model,
           ollamaUrl: settings.ollamaUrl,
-          apiKey,
           systemPrompt:
             "You are Muse, an autonomous task planner. Return ONLY a JSON array of 2-4 concise step objects: [{\"title\":\"...\",\"kind\":\"search_notes|search_files|summarize|create_note\",\"query\":\"optional\"}]. Keep create_note last if saving output.",
           messages: [{ role: "user", content: `Goal: ${goalText}\nWorkspace selected: ${hasWorkspace}` }],
@@ -278,12 +273,6 @@ export async function executeReadStep(
     const joined = context.previousOutputs.filter(Boolean).join("\n\n");
     if (context.settings.aiProvider !== "local" && "__TAURI_INTERNALS__" in window) {
       try {
-        const apiKey =
-          context.settings.aiProvider === "gemini" ||
-          context.settings.aiProvider === "groq" ||
-          context.settings.aiProvider === "openrouter"
-            ? context.settings.byokKeys[context.settings.aiProvider] ?? null
-            : null;
         const model =
           context.settings.aiProvider === "ollama"
             ? context.settings.ollamaModel
@@ -297,7 +286,6 @@ export async function executeReadStep(
             provider: context.settings.aiProvider,
             model,
             ollamaUrl: context.settings.ollamaUrl,
-            apiKey,
             systemPrompt:
               "You are Muse. Summarize the gathered context into a concise, actionable 3-5 bullet result.",
             messages: [

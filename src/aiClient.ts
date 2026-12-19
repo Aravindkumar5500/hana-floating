@@ -454,11 +454,6 @@ export async function runAssistantTurn(raw: string, ctx: ToolContext): Promise<A
     };
   }
 
-  const apiKey =
-    provider === "gemini" || provider === "groq" || provider === "openrouter"
-      ? settings.byokKeys[provider] ?? null
-      : null;
-
   const trimmedHistory = history
     .slice(-8)
     .map((m) => ({ role: m.role, content: m.text }));
@@ -470,7 +465,6 @@ export async function runAssistantTurn(raw: string, ctx: ToolContext): Promise<A
         provider,
         model: getModelForProvider(settings, provider),
         ollamaUrl: settings.ollamaUrl,
-        apiKey,
         systemPrompt:
           provider === "ollama"
             ? "You are Terminal Buddy, a helpful Windows desktop assistant. Use the provided tools whenever the user asks to open/close an app, read text inside an open window (like Settings, Windows Update, Notepad, or Browser), list running apps, or check CPU/RAM. Report ONLY real tool output concisely. NEVER claim you opened, closed, checked, or read something without calling a tool first."
@@ -513,17 +507,12 @@ export async function generateDynamicTouchGreeting(
   settings: PetSettings,
 ): Promise<string | null> {
   if (settings.aiProvider === "local" || !("__TAURI_INTERNALS__" in window)) return null;
-  const apiKey =
-    settings.aiProvider === "gemini" || settings.aiProvider === "groq" || settings.aiProvider === "openrouter"
-      ? settings.byokKeys[settings.aiProvider] ?? null
-      : null;
   try {
     const res = await invoke<{ reply: string }>("ai_chat_request", {
       payload: {
         provider: settings.aiProvider,
         model: getModelForProvider(settings, settings.aiProvider),
         ollamaUrl: settings.ollamaUrl,
-        apiKey,
         systemPrompt: `You are ${petName}, a cute floating desktop mascot. Reply with ONE fresh, friendly 4-8 word greeting for the user. Never repeat the same cliché; no quotes.`,
         messages: [{ role: "user", content: `The user just tapped you at ${new Date().toLocaleTimeString()}. Say something brief and cheerful!` }],
       },

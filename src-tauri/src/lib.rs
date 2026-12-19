@@ -9,6 +9,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_store::StoreExt;
 
 const PET_WINDOW_W: f64 = 360.0;
 const PET_WINDOW_H: f64 = 520.0;
@@ -45,15 +46,51 @@ struct AiMessage {
     content: String,
 }
 
+const BYOK_KEYRING_SERVICE: &str = "dev.hana.terminalbuddy.byok";
+const BYOK_PROVIDERS: [&str; 3] = ["gemini", "groq", "openrouter"];
+// Must match STORE_FILE in src/settings.ts: VITE_E2E=1 builds pair with settings.e2e.json.
+fn settings_store_file_for(webdriver_tests: bool, vite_e2e: Option<&str>) -> &'static str {
+    if webdriver_tests || vite_e2e == Some("1") {
+        "settings.e2e.json"
+    } else {
+        "settings.json"
+    }
+}
+
+fn settings_store_file() -> &'static str {
+    let runtime_e2e = std::env::var("VITE_E2E").ok();
+    let vite_e2e = if option_env!("VITE_E2E") == Some("1") {
+        Some("1")
+    } else {
+        runtime_e2e.as_deref()
+    };
+    settings_store_file_for(cfg!(feature = "webdriver-tests"), vite_e2e)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AiChatPayload {
     provider: String,
     model: String,
     ollama_url: Option<String>,
-    api_key: Option<String>,
     system_prompt: Option<String>,
     messages: Vec<AiMessage>,
+}
+
+#[derive(Serialize, Default, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct ByokMigrationResult {
+    migrated: Vec<String>,
+    skipped_existing: Vec<String>,
+    conflicts: Vec<String>,
+    failed: Vec<String>,
+}
+
+#[derive(Serialize, Default, Debug, PartialEq, Eq, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ByokKeyStatusEntry {
+    configured: bool,
+    available: bool,
 }
 
 #[derive(Serialize)]
@@ -61,6 +98,293 @@ struct AiChatResponse {
     reply: String,
     provider: String,
     model: String,
+}
+
+trait ByokStore {
+    fn get(&self, provider: &str) -> Result<Option<String>, String>;
+    fn set(&self, provider: &str, secret: &str) -> Result<(), String>;
+    fn delete(&self, provider: &str) -> Result<(), String>;
+}
+
+trait PreferencesStore {
+    fn preferences(&self) -> serde_json::Map<String, serde_json::Value>;
+    fn set_preferences(&self, raw: serde_json::Map<String, serde_json::Value>);
+    fn save(&self) -> Result<(), String>;
+}
+
+impl<R: tauri::Runtime> PreferencesStore for tauri_plugin_store::Store<R> {
+    fn preferences(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.get("preferences")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_preferences(&self, raw: serde_json::Map<String, serde_json::Value>) {
+        self.set("preferences", serde_json::Value::Object(raw));
+    }
+
+    fn save(&self) -> Result<(), String> {
+        tauri_plugin_store::Store::save(self).map_err(|_| "Could not persist settings.".to_string())
+    }
+}
+
+struct KeyringByokStore;
+
+impl ByokStore for KeyringByokStore {
+    fn get(&self, provider: &str) -> Result<Option<String>, String> {
+        let entry = keyring::Entry::new(BYOK_KEYRING_SERVICE, provider)
+            .map_err(|_| "Credential Manager is unavailable".to_string())?;
+        match entry.get_password() {
+            Ok(secret) => {
+                let trimmed = secret.trim().to_string();
+                if trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(trimmed))
+                }
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("Could not read credential from Windows Credential Manager".to_string()),
+        }
+    }
+
+    fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(BYOK_KEYRING_SERVICE, provider)
+            .map_err(|_| "Credential Manager is unavailable".to_string())?;
+        entry
+            .set_password(secret)
+            .map_err(|_| "Could not save credential to Windows Credential Manager".to_string())
+    }
+
+    fn delete(&self, provider: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(BYOK_KEYRING_SERVICE, provider)
+            .map_err(|_| "Credential Manager is unavailable".to_string())?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err("Could not remove credential from Windows Credential Manager".to_string()),
+        }
+    }
+}
+
+fn validate_byok_provider(provider: &str) -> Result<&'static str, String> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "gemini" => Ok("gemini"),
+        "groq" => Ok("groq"),
+        "openrouter" => Ok("openrouter"),
+        _ => Err("Unsupported API key provider".into()),
+    }
+}
+
+fn redact_secret(text: &str, secret: &str) -> String {
+    if secret.trim().is_empty() {
+        return text.to_string();
+    }
+    text.replace(secret, "[REDACTED]")
+}
+
+fn store_byok_key_with<S: ByokStore>(store: &S, provider: &str, api_key: &str) -> Result<(), String> {
+    let id = validate_byok_provider(provider)?;
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a non-empty API key before saving.".into());
+    }
+    store.set(id, trimmed)
+}
+
+fn load_byok_key_with<S: ByokStore>(store: &S, provider: &str) -> Result<Option<String>, String> {
+    let id = validate_byok_provider(provider)?;
+    store.get(id)
+}
+
+fn delete_byok_key_with<S: ByokStore>(store: &S, provider: &str) -> Result<(), String> {
+    let id = validate_byok_provider(provider)?;
+    store.delete(id)
+}
+
+fn migrate_byok_keys_with<S: ByokStore>(
+    store: &S,
+    keys: std::collections::HashMap<String, String>,
+) -> ByokMigrationResult {
+    let mut result = ByokMigrationResult::default();
+    for (raw_provider, raw_key) in keys {
+        let Ok(id) = validate_byok_provider(&raw_provider) else {
+            continue;
+        };
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Never overwrite an existing credential. Compare internally and require explicit resolution on conflict.
+        match store.get(id) {
+            Ok(Some(existing)) => {
+                if existing == trimmed {
+                    // Already present with same value: safe to drop legacy plaintext copy.
+                    result.skipped_existing.push(id.to_string());
+                } else {
+                    result.conflicts.push(id.to_string());
+                }
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                result.failed.push(id.to_string());
+                continue;
+            }
+        }
+        if store.set(id, trimmed).is_err() {
+            result.failed.push(id.to_string());
+            continue;
+        }
+        // Verify storage succeeded before telling the frontend it may remove plaintext.
+        match store.get(id) {
+            Ok(Some(stored)) if stored == trimmed => result.migrated.push(id.to_string()),
+            _ => result.failed.push(id.to_string()),
+        }
+    }
+    result.migrated.sort();
+    result.skipped_existing.sort();
+    result.conflicts.sort();
+    result.failed.sort();
+    result
+}
+
+#[tauri::command]
+fn set_byok_key(app: AppHandle, provider: String, api_key: String) -> Result<(), String> {
+    let id = validate_byok_provider(&provider)?;
+    store_byok_key_with(&KeyringByokStore, id, &api_key)?;
+    // If a pending legacy plaintext copy exists for this provider, remove it now that
+    // the user has explicitly saved a new secure credential for the same provider.
+    // Failure to clean the legacy copy is non-fatal for the save itself.
+    if let Ok(store) = app.store(settings_store_file()) {
+        let mut raw = store
+            .get("preferences")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        if remove_legacy_byok_key_from_prefs(&mut raw, id).is_some() {
+            store.set("preferences", serde_json::Value::Object(raw));
+            let _ = store.save();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn has_byok_keys() -> Result<std::collections::HashMap<String, ByokKeyStatusEntry>, String> {
+    let store = KeyringByokStore;
+    let mut status = std::collections::HashMap::new();
+    for provider in BYOK_PROVIDERS {
+        let entry = match load_byok_key_with(&store, provider) {
+            Ok(Some(_)) => ByokKeyStatusEntry {
+                configured: true,
+                available: true,
+            },
+            Ok(None) => ByokKeyStatusEntry {
+                configured: false,
+                available: true,
+            },
+            Err(_) => ByokKeyStatusEntry {
+                configured: false,
+                available: false,
+            },
+        };
+        status.insert(provider.to_string(), entry);
+    }
+    Ok(status)
+}
+
+fn remove_legacy_byok_key_from_prefs(raw: &mut serde_json::Map<String, serde_json::Value>, provider: &str) -> Option<String> {
+    let Some(mut byok) = raw.get("byokKeys").and_then(|v| v.as_object().cloned()) else {
+        return None;
+    };
+    let removed = byok.remove(provider).and_then(|v| v.as_str().map(|s| s.to_string()));
+    if removed.is_some() {
+        if byok.is_empty() {
+            raw.remove("byokKeys");
+        } else {
+            raw.insert("byokKeys".to_string(), serde_json::Value::Object(byok));
+        }
+    }
+    removed
+}
+
+fn restore_legacy_byok_key_to_prefs(raw: &mut serde_json::Map<String, serde_json::Value>, provider: &str, value: String) {
+    let mut byok = raw
+        .get("byokKeys")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    byok.insert(provider.to_string(), serde_json::Value::String(value));
+    raw.insert("byokKeys".to_string(), serde_json::Value::Object(byok));
+}
+
+fn clear_byok_key_with<P: PreferencesStore, S: ByokStore>(
+    prefs: &P,
+    keyring: &S,
+    id: &str,
+) -> Result<(), String> {
+    let original = prefs.preferences();
+    let mut raw = original.clone();
+    let backup_legacy = remove_legacy_byok_key_from_prefs(&mut raw, id);
+
+    // Remove pending legacy plaintext copy FIRST (with backup) so a successful secure-key deletion
+    // cannot be followed by legacy re-migration on restart.
+    if backup_legacy.is_some() {
+        prefs.set_preferences(raw);
+        if let Err(err) = prefs.save() {
+            prefs.set_preferences(original.clone());
+            return Err(format!("Could not persist settings while clearing pending legacy key: {err}"));
+        }
+    }
+
+    match delete_byok_key_with(keyring, id) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            // Roll back legacy removal so we don't lose the only remaining copy when deletion fails.
+            if let Some(value) = backup_legacy {
+                let mut rollback = original;
+                restore_legacy_byok_key_to_prefs(&mut rollback, id, value);
+                prefs.set_preferences(rollback);
+                prefs
+                    .save()
+                    .map_err(|save_err| format!("{err}; rollback persistence failed while restoring pending legacy key: {save_err}"))?;
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn delete_byok_key(app: AppHandle, provider: String) -> Result<(), String> {
+    let id = validate_byok_provider(&provider)?;
+    let store = app
+        .store(settings_store_file())
+        .map_err(|_| "Could not open settings store.".to_string())?;
+    clear_byok_key_with(store.as_ref(), &KeyringByokStore, id)
+}
+
+#[tauri::command]
+fn dismiss_legacy_byok_key(app: AppHandle, provider: String) -> Result<(), String> {
+    let id = validate_byok_provider(&provider)?;
+    let store = app
+        .store(settings_store_file())
+        .map_err(|_| "Could not open settings store.".to_string())?;
+    let mut raw = store
+        .get("preferences")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if remove_legacy_byok_key_from_prefs(&mut raw, id).is_some() {
+        store.set("preferences", serde_json::Value::Object(raw));
+        store
+            .save()
+            .map_err(|_| "Could not persist settings while removing pending legacy key.".to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn migrate_byok_keys(
+    keys: std::collections::HashMap<String, String>,
+) -> Result<ByokMigrationResult, String> {
+    Ok(migrate_byok_keys_with(&KeyringByokStore, keys))
 }
 
 fn strip_verbatim_prefix(path: &Path) -> String {
@@ -987,9 +1311,7 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             })
         }
         "gemini" => {
-            let key = payload
-                .api_key
-                .filter(|k| !k.trim().is_empty())
+            let key = load_byok_key_with(&KeyringByokStore, "gemini")?
                 .ok_or_else(|| "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string())?;
             let model = if payload.model.trim().is_empty() {
                 "gemini-2.0-flash"
@@ -1013,17 +1335,19 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             );
             let resp = client
                 .post(url)
-                .header("x-goog-api-key", key)
+                .header("x-goog-api-key", &key)
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("Could not reach Gemini API: {e}"))?;
+                .map_err(|e| format!("Could not reach Gemini API: {}", redact_secret(&e.to_string(), &key)))?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("Gemini returned {status}: {}", text.chars().take(180).collect::<String>()));
+                let redacted = redact_secret(&text, &key);
+                let safe: String = redacted.chars().take(180).collect();
+                return Err(format!("Gemini returned {status}: {safe}"));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid Gemini response: {e}"))?;
+            let data: Value = resp.json().await.map_err(|e| format!("Invalid Gemini response: {}", redact_secret(&e.to_string(), &key)))?;
             let reply = data
                 .pointer("/candidates/0/content/parts/0/text")
                 .and_then(Value::as_str)
@@ -1035,9 +1359,7 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             })
         }
         "groq" | "openrouter" => {
-            let key = payload
-                .api_key
-                .filter(|k| !k.trim().is_empty())
+            let key = load_byok_key_with(&KeyringByokStore, &payload.provider)?
                 .ok_or_else(|| format!("Add your free {} API key in AI & Cost settings.", payload.provider))?;
             let endpoint = if payload.provider == "groq" {
                 "https://api.groq.com/openai/v1/chat/completions"
@@ -1052,7 +1374,7 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 "model": payload.model,
                 "messages": msgs
             });
-            let mut req = client.post(endpoint).bearer_auth(key).json(&body);
+            let mut req = client.post(endpoint).bearer_auth(&key).json(&body);
             if payload.provider == "openrouter" {
                 req = req
                     .header("HTTP-Referer", "https://terminal-buddy.local")
@@ -1061,13 +1383,15 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             let resp = req
                 .send()
                 .await
-                .map_err(|e| format!("Could not reach {} API: {e}", payload.provider))?;
+                .map_err(|e| format!("Could not reach {} API: {}", payload.provider, redact_secret(&e.to_string(), &key)))?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("{} returned {status}: {}", payload.provider, text.chars().take(180).collect::<String>()));
+                let redacted = redact_secret(&text, &key);
+                let safe: String = redacted.chars().take(180).collect();
+                return Err(format!("{} returned {status}: {safe}", payload.provider));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid API response: {e}"))?;
+            let data: Value = resp.json().await.map_err(|e| format!("Invalid API response: {}", redact_secret(&e.to_string(), &key)))?;
             let reply = data
                 .pointer("/choices/0/message/content")
                 .and_then(Value::as_str)
@@ -1229,7 +1553,12 @@ pub fn run() {
             google_oauth::google_status,
             google_oauth::google_connect,
             google_oauth::google_disconnect,
-            google_oauth::google_sync_readonly
+            google_oauth::google_sync_readonly,
+            set_byok_key,
+            has_byok_keys,
+            delete_byok_key,
+            dismiss_legacy_byok_key,
+            migrate_byok_keys
         ])
         .on_window_event(|window, event| {
             if window.label() == "assistant" {
@@ -1444,5 +1773,387 @@ mod tests {
         assert!(root.join("sub/c.txt").exists());
         assert!(!root.join("a.txt").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    struct MockByokStore {
+        entries: Mutex<std::collections::HashMap<String, String>>,
+        delete_calls: Mutex<usize>,
+        fail_set: Option<String>,
+        fail_get: Option<String>,
+        fail_delete: Option<String>,
+    }
+
+    impl MockByokStore {
+        fn new() -> Self {
+            Self {
+                entries: Mutex::new(std::collections::HashMap::new()),
+                delete_calls: Mutex::new(0),
+                fail_set: None,
+                fail_get: None,
+                fail_delete: None,
+            }
+        }
+
+        fn delete_count(&self) -> usize {
+            *self.delete_calls.lock().unwrap()
+        }
+    }
+
+    impl ByokStore for MockByokStore {
+        fn get(&self, provider: &str) -> Result<Option<String>, String> {
+            if self.fail_get.as_deref() == Some(provider) {
+                return Err("mock read error".into());
+            }
+            Ok(self.entries.lock().unwrap().get(provider).cloned())
+        }
+        fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
+            if self.fail_set.as_deref() == Some(provider) {
+                return Err("mock write error".into());
+            }
+            self.entries.lock().unwrap().insert(provider.to_string(), secret.to_string());
+            Ok(())
+        }
+        fn delete(&self, provider: &str) -> Result<(), String> {
+            *self.delete_calls.lock().unwrap() += 1;
+            if self.fail_delete.as_deref() == Some(provider) {
+                return Err("mock delete error".into());
+            }
+            self.entries.lock().unwrap().remove(provider);
+            Ok(())
+        }
+    }
+
+    fn legacy_value(raw: &serde_json::Map<String, serde_json::Value>, provider: &str) -> Option<String> {
+        raw.get("byokKeys")
+            .and_then(|v| v.as_object())
+            .and_then(|m| m.get(provider))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    struct MockPreferencesStore {
+        data: Mutex<serde_json::Map<String, serde_json::Value>>,
+        persisted: Mutex<serde_json::Map<String, serde_json::Value>>,
+        saves: Mutex<usize>,
+        fail_save_on: Option<usize>,
+    }
+
+    impl MockPreferencesStore {
+        fn with_legacy(entries: &[(&str, &str)]) -> Self {
+            let mut byok = serde_json::Map::new();
+            for (provider, value) in entries {
+                byok.insert(provider.to_string(), serde_json::Value::String(value.to_string()));
+            }
+            let mut data = serde_json::Map::new();
+            data.insert("byokKeys".to_string(), serde_json::Value::Object(byok));
+            Self {
+                persisted: Mutex::new(data.clone()),
+                data: Mutex::new(data),
+                saves: Mutex::new(0),
+                fail_save_on: None,
+            }
+        }
+
+        fn legacy(&self, provider: &str) -> Option<String> {
+            legacy_value(&self.data.lock().unwrap(), provider)
+        }
+
+        fn persisted_legacy(&self, provider: &str) -> Option<String> {
+            legacy_value(&self.persisted.lock().unwrap(), provider)
+        }
+
+        fn save_count(&self) -> usize {
+            *self.saves.lock().unwrap()
+        }
+    }
+
+    impl PreferencesStore for MockPreferencesStore {
+        fn preferences(&self) -> serde_json::Map<String, serde_json::Value> {
+            self.data.lock().unwrap().clone()
+        }
+
+        fn set_preferences(&self, raw: serde_json::Map<String, serde_json::Value>) {
+            *self.data.lock().unwrap() = raw;
+        }
+
+        fn save(&self) -> Result<(), String> {
+            let count = {
+                let mut saves = self.saves.lock().unwrap();
+                *saves += 1;
+                *saves
+            };
+            if self.fail_save_on == Some(count) {
+                return Err("mock settings save error".into());
+            }
+            let snapshot = self.data.lock().unwrap().clone();
+            *self.persisted.lock().unwrap() = snapshot;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn byok_clear_success_removes_only_target_and_persists_once() {
+        let prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
+        let keyring = MockByokStore::new();
+        keyring.set("gemini", "stored-gem").unwrap();
+
+        assert!(clear_byok_key_with(&prefs, &keyring, "gemini").is_ok());
+        assert_eq!(prefs.legacy("gemini"), None);
+        assert_eq!(prefs.legacy("groq").as_deref(), Some("legacy-groq"));
+        assert_eq!(prefs.persisted_legacy("gemini"), None);
+        assert_eq!(prefs.persisted_legacy("groq").as_deref(), Some("legacy-groq"));
+        assert_eq!(keyring.get("gemini").unwrap(), None);
+        assert_eq!(prefs.save_count(), 1);
+        assert_eq!(keyring.delete_count(), 1);
+    }
+
+    #[test]
+    fn byok_clear_stops_before_deletion_when_settings_save_fails() {
+        let mut prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem")]);
+        prefs.fail_save_on = Some(1);
+        let keyring = MockByokStore::new();
+        keyring.set("gemini", "stored-gem").unwrap();
+
+        let err = clear_byok_key_with(&prefs, &keyring, "gemini").unwrap_err();
+        assert!(err.contains("persist settings"), "{err}");
+        assert_eq!(keyring.get("gemini").unwrap().as_deref(), Some("stored-gem"));
+        assert_eq!(keyring.delete_count(), 0);
+        assert_eq!(prefs.legacy("gemini").as_deref(), Some("legacy-gem"));
+        assert_eq!(prefs.persisted_legacy("gemini").as_deref(), Some("legacy-gem"));
+        assert_eq!(prefs.save_count(), 1);
+    }
+
+    #[test]
+    fn byok_clear_restores_legacy_when_credential_deletion_fails() {
+        let prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
+        let mut keyring = MockByokStore::new();
+        keyring.set("gemini", "stored-gem").unwrap();
+        keyring.fail_delete = Some("gemini".to_string());
+
+        let err = clear_byok_key_with(&prefs, &keyring, "gemini").unwrap_err();
+        assert!(err.contains("delete error"), "{err}");
+        assert_eq!(prefs.legacy("gemini").as_deref(), Some("legacy-gem"));
+        assert_eq!(prefs.legacy("groq").as_deref(), Some("legacy-groq"));
+        assert_eq!(prefs.persisted_legacy("gemini").as_deref(), Some("legacy-gem"));
+        assert_eq!(prefs.persisted_legacy("groq").as_deref(), Some("legacy-groq"));
+        assert_eq!(keyring.get("gemini").unwrap().as_deref(), Some("stored-gem"));
+        assert_eq!(prefs.save_count(), 2);
+    }
+
+    #[test]
+    fn byok_clear_reports_rollback_failure_without_secrets() {
+        let mut prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem")]);
+        prefs.fail_save_on = Some(2);
+        let mut keyring = MockByokStore::new();
+        keyring.set("gemini", "stored-gem").unwrap();
+        keyring.fail_delete = Some("gemini".to_string());
+
+        let err = clear_byok_key_with(&prefs, &keyring, "gemini").unwrap_err();
+        assert!(err.contains("delete error"), "{err}");
+        assert!(err.contains("rollback persistence failed"), "{err}");
+        assert!(!err.contains("succeeded"), "{err}");
+        assert!(!err.contains("legacy-gem"));
+        assert!(!err.contains("stored-gem"));
+        assert_eq!(prefs.legacy("gemini").as_deref(), Some("legacy-gem"));
+        // The rollback save failed, so disk still reflects the earlier removal.
+        assert_eq!(prefs.persisted_legacy("gemini"), None);
+        assert_eq!(prefs.save_count(), 2);
+    }
+
+    #[test]
+    fn byok_settings_store_filename_matches_frontend_e2e_switch() {
+        assert_eq!(settings_store_file_for(false, None), "settings.json");
+        assert_eq!(settings_store_file_for(false, Some("0")), "settings.json");
+        assert_eq!(settings_store_file_for(false, Some("1")), "settings.e2e.json");
+        assert_eq!(settings_store_file_for(true, None), "settings.e2e.json");
+
+        // Frontend STORE_FILE in src/settings.ts is selected by VITE_E2E === "1".
+        // Verify the resolver actually used by every app.store(...) call under the
+        // current build/runtime configuration, not just the helper's isolated values.
+        let frontend_e2e = option_env!("VITE_E2E") == Some("1")
+            || std::env::var("VITE_E2E").as_deref() == Ok("1");
+        let expected = if cfg!(feature = "webdriver-tests") || frontend_e2e {
+            "settings.e2e.json"
+        } else {
+            "settings.json"
+        };
+        assert_eq!(settings_store_file(), expected);
+    }
+
+    #[test]
+    fn redacts_secret_crossing_180_char_boundary_before_truncation() {
+        let prefix = "x".repeat(170);
+        let secret = "sk-secret-value-crossing-boundary";
+        let full = format!("{prefix}{secret} trailing");
+        let redacted = redact_secret(&full, secret);
+        let truncated: String = redacted.chars().take(180).collect();
+        assert!(!truncated.contains("sk-secret"));
+        assert!(truncated.ends_with("[REDACTED]"));
+    }
+
+    #[test]
+    fn byok_store_retrieve_delete_and_validate_provider() {
+        let store = MockByokStore::new();
+        assert!(validate_byok_provider("ollama").is_err());
+        assert!(store_byok_key_with(&store, "gemini", "   ").is_err());
+        assert!(store_byok_key_with(&store, "gemini", "test-secret-1").is_ok());
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("test-secret-1"));
+        assert!(delete_byok_key_with(&store, "gemini").is_ok());
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap(), None);
+    }
+
+    #[test]
+    fn byok_save_then_clear_does_not_restore_legacy_on_restart() {
+        let store = MockByokStore::new();
+        store_byok_key_with(&store, "gemini", "saved-cred").unwrap();
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("saved-cred"));
+        assert!(delete_byok_key_with(&store, "gemini").is_ok());
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap(), None);
+
+        // Simulate a restart migration with no legacy copy left: the cleared key stays cleared.
+        let mut prefs = serde_json::json!({ "byokKeys": {} }).as_object_mut().unwrap().clone();
+        assert!(remove_legacy_byok_key_from_prefs(&mut prefs, "gemini").is_none());
+        let res = migrate_byok_keys_with(&store, std::collections::HashMap::new());
+        assert!(res.migrated.is_empty());
+        assert!(res.conflicts.is_empty());
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap(), None);
+    }
+
+    #[test]
+    fn byok_clear_preserves_other_providers_and_rolls_back_on_partial_failure() {
+        let mut prefs = serde_json::json!({
+            "byokKeys": { "gemini": "legacy-gem", "groq": "legacy-groq", "openrouter": "legacy-or" }
+        })
+        .as_object_mut()
+        .unwrap()
+        .clone();
+
+        let removed = remove_legacy_byok_key_from_prefs(&mut prefs, "gemini");
+        assert_eq!(removed.as_deref(), Some("legacy-gem"));
+        let byok = prefs.get("byokKeys").unwrap().as_object().unwrap();
+        assert!(byok.get("gemini").is_none());
+        assert_eq!(byok.get("groq").unwrap().as_str(), Some("legacy-groq"));
+        assert_eq!(byok.get("openrouter").unwrap().as_str(), Some("legacy-or"));
+
+        // Partial failure: deletion failed, so legacy plaintext is restored.
+        restore_legacy_byok_key_to_prefs(&mut prefs, "gemini", removed.unwrap());
+        let byok = prefs.get("byokKeys").unwrap().as_object().unwrap();
+        assert_eq!(byok.get("gemini").unwrap().as_str(), Some("legacy-gem"));
+        assert_eq!(byok.len(), 3);
+    }
+
+    #[test]
+    fn byok_delete_failure_reports_error() {
+        let mut store = MockByokStore::new();
+        store.set("gemini", "cred").unwrap();
+        store.fail_delete = Some("gemini".to_string());
+        assert!(delete_byok_key_with(&store, "gemini").is_err());
+        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("cred"));
+    }
+
+    #[test]
+    fn byok_migration_reports_conflict_when_existing_differs() {
+        let store = MockByokStore::new();
+        store.set("gemini", "existing-cred").unwrap();
+
+        let mut incoming = std::collections::HashMap::new();
+        incoming.insert("gemini".to_string(), "different-legacy-cred".to_string());
+
+        let res = migrate_byok_keys_with(&store, incoming);
+        assert!(res.migrated.is_empty());
+        assert!(res.skipped_existing.is_empty());
+        assert_eq!(res.conflicts, vec!["gemini"]);
+        assert!(res.failed.is_empty());
+        // Existing credential is never overwritten.
+        assert_eq!(store.get("gemini").unwrap().as_deref(), Some("existing-cred"));
+    }
+
+    #[test]
+    fn byok_migration_skips_when_existing_matches_legacy() {
+        let store = MockByokStore::new();
+        store.set("gemini", "same-cred").unwrap();
+
+        let mut incoming = std::collections::HashMap::new();
+        incoming.insert("gemini".to_string(), "same-cred".to_string());
+
+        let res = migrate_byok_keys_with(&store, incoming);
+        assert!(res.migrated.is_empty());
+        assert_eq!(res.skipped_existing, vec!["gemini"]);
+        assert!(res.conflicts.is_empty());
+        assert!(res.failed.is_empty());
+        assert_eq!(store.get("gemini").unwrap().as_deref(), Some("same-cred"));
+    }
+
+    #[test]
+    fn byok_migration_preserves_existing_and_reports_partial_failures() {
+        let mut store = MockByokStore::new();
+        store.set("gemini", "existing-cred").unwrap();
+        store.fail_set = Some("openrouter".to_string());
+
+        let mut incoming = std::collections::HashMap::new();
+        incoming.insert("gemini".to_string(), "legacy-should-not-overwrite".to_string());
+        incoming.insert("groq".to_string(), "legacy-groq-key".to_string());
+        incoming.insert("openrouter".to_string(), "legacy-openrouter-key".to_string());
+
+        let res = migrate_byok_keys_with(&store, incoming);
+        // gemini differs from the stored credential => explicit conflict, never overwrite.
+        assert_eq!(res.conflicts, vec!["gemini"]);
+        assert_eq!(res.migrated, vec!["groq"]);
+        assert_eq!(res.failed, vec!["openrouter"]);
+        assert!(res.skipped_existing.is_empty());
+        // Existing credential is never overwritten.
+        assert_eq!(store.get("gemini").unwrap().as_deref(), Some("existing-cred"));
+        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+        assert_eq!(store.get("openrouter").unwrap(), None);
+
+        // Repeated migration of same legacy for groq (already stored same? no, different) reports conflict, not overwrite.
+        let mut repeat = std::collections::HashMap::new();
+        repeat.insert("groq".to_string(), "other-groq".to_string());
+        let res2 = migrate_byok_keys_with(&store, repeat);
+        assert_eq!(res2.conflicts, vec!["groq"]);
+        assert!(res2.migrated.is_empty());
+        assert!(res2.skipped_existing.is_empty());
+        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+    }
+
+    #[test]
+    fn byok_migration_failure_then_retry_succeeds() {
+        let mut store = MockByokStore::new();
+        store.fail_set = Some("groq".to_string());
+
+        let mut incoming = std::collections::HashMap::new();
+        incoming.insert("groq".to_string(), "legacy-groq-key".to_string());
+
+        let res = migrate_byok_keys_with(&store, incoming.clone());
+        assert!(res.migrated.is_empty());
+        assert_eq!(res.failed, vec!["groq"]);
+        assert_eq!(store.get("groq").unwrap(), None);
+
+        // Retry after failure should succeed and only then be considered migrated.
+        store.fail_set = None;
+        let res2 = migrate_byok_keys_with(&store, incoming);
+        assert_eq!(res2.migrated, vec!["groq"]);
+        assert!(res2.failed.is_empty());
+        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+    }
+
+    #[test]
+    fn byok_status_reports_unavailable_when_store_read_fails() {
+        let mut store = MockByokStore::new();
+        store.fail_get = Some("gemini".to_string());
+
+        let gemini = load_byok_key_with(&store, "gemini");
+        let groq = load_byok_key_with(&store, "groq");
+
+        assert!(gemini.is_err());
+        assert_eq!(groq.unwrap(), None);
+    }
+
+    #[test]
+    fn redacts_secret_from_error_messages() {
+        assert_eq!(
+            redact_secret("Upstream rejected key=super-secret-value!", "super-secret-value"),
+            "Upstream rejected key=[REDACTED]!"
+        );
     }
 }

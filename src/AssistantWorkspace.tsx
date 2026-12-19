@@ -50,7 +50,24 @@ import {
 import TodayAlertsView from "./TodayAlertsView";
 import { getPetEntry, type PetEntry } from "./petCatalog";
 import PetsGallery from "./PetsGallery";
-import { DEFAULT_MODELS, DEFAULT_SETTINGS, readSettings, writeSettings, type AiProvider, type PetSettings } from "./settings";
+import {
+  DEFAULT_BYOK_STATUS,
+  DEFAULT_MODELS,
+  DEFAULT_SETTINGS,
+  EMPTY_BYOK_MIGRATION_STATUS,
+  dismissLegacyByokKey,
+  getByokKeyStatus,
+  getLastByokMigrationStatus,
+  readSettings,
+  removeByokKey,
+  saveByokKey,
+  writeSettings,
+  type AiProvider,
+  type ByokKeyStatus,
+  type ByokMigrationStatus,
+  type ByokProvider,
+  type PetSettings,
+} from "./settings";
 
 type Tab = "ask" | "inbox" | "goals" | "pets" | "files" | "notes" | "history" | "providers";
 type FileEntry = { path: string; name: string; is_dir: boolean; size: number; modified: number | null };
@@ -120,6 +137,25 @@ export default function AssistantWorkspace() {
   const [googleSecret, setGoogleSecret] = useState("");
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleNote, setGoogleNote] = useState("");
+  const [byokStatus, setByokStatus] = useState<ByokKeyStatus>({ ...DEFAULT_BYOK_STATUS });
+  const [byokStatusReady, setByokStatusReady] = useState(false);
+  const [byokDrafts, setByokDrafts] = useState<Record<ByokProvider, string>>({
+    gemini: "",
+    groq: "",
+    openrouter: "",
+  });
+  const [byokBusy, setByokBusy] = useState(false);
+  const [byokNote, setByokNote] = useState("");
+  const [byokMigration, setByokMigration] = useState<ByokMigrationStatus>({ ...EMPTY_BYOK_MIGRATION_STATUS });
+
+  const refreshByokStatus = async () => {
+    setByokStatusReady(false);
+    try {
+      setByokStatus(await getByokKeyStatus());
+    } finally {
+      setByokStatusReady(true);
+    }
+  };
 
   const activePet = getPetEntry(settings.activePet, settings.customPets);
 
@@ -139,6 +175,9 @@ export default function AssistantWorkspace() {
         setShortcutLabel(s.shortcutLabel);
       }
       setSettingsReady(true);
+      setByokMigration(getLastByokMigrationStatus());
+      // Browser mode is reported as unavailable by getByokKeyStatus(); both modes must verify first.
+      void refreshByokStatus().catch(() => {});
     });
     if ("__TAURI_INTERNALS__" in window) {
       void invoke<string>("get_shortcut_label")
@@ -472,6 +511,67 @@ export default function AssistantWorkspace() {
       setSettings((s) => ({ ...s, ollamaModel: status.models[0] }));
     }
     setProbingOllama(false);
+  };
+
+  const handleSaveByokKey = async (provider: ByokProvider) => {
+    const trimmed = byokDrafts[provider].trim();
+    if (!trimmed) {
+      setByokNote("Enter a non-empty API key before saving.");
+      return;
+    }
+    setByokBusy(true);
+    setByokNote("");
+    try {
+      await saveByokKey(provider, trimmed);
+      setByokDrafts((prev) => ({ ...prev, [provider]: "" }));
+      await refreshByokStatus();
+      // Re-read settings to refresh pending-legacy migration status after save (save clears matching pending legacy).
+      await readSettings().then(() => setByokMigration(getLastByokMigrationStatus()));
+      setByokNote("Saved securely in Windows Credential Manager.");
+    } catch (error) {
+      setByokNote(String(error));
+      await refreshByokStatus();
+    } finally {
+      setByokBusy(false);
+    }
+  };
+
+  const handleClearByokKey = async (provider: ByokProvider) => {
+    setByokBusy(true);
+    setByokNote("");
+    try {
+      await removeByokKey(provider);
+      setByokDrafts((prev) => ({ ...prev, [provider]: "" }));
+      await refreshByokStatus();
+      await readSettings().then(() => setByokMigration(getLastByokMigrationStatus()));
+      setByokNote(
+        "__TAURI_INTERNALS__" in window
+          ? "Removed key from Windows Credential Manager."
+          : "Removed pending legacy key from browser storage.",
+      );
+    } catch (error) {
+      // Partial-failure safe: backend rolls back legacy removal if secure delete fails.
+      setByokNote(String(error));
+      await refreshByokStatus();
+      await readSettings().then(() => setByokMigration(getLastByokMigrationStatus()));
+    } finally {
+      setByokBusy(false);
+    }
+  };
+
+  const handleDismissLegacyByok = async (provider: ByokProvider) => {
+    setByokBusy(true);
+    setByokNote("");
+    try {
+      await dismissLegacyByokKey(provider);
+      await readSettings().then(() => setByokMigration(getLastByokMigrationStatus()));
+      await refreshByokStatus();
+      setByokNote(`Removed unresolved legacy key for ${providerLabel(provider)}. It was not migrated.`);
+    } catch (error) {
+      setByokNote(String(error));
+    } finally {
+      setByokBusy(false);
+    }
   };
 
   const handleGoogleConnect = async () => {
@@ -1118,18 +1218,77 @@ export default function AssistantWorkspace() {
               <section className="provider-config">
                 <h3>{providerLabel(settings.aiProvider)} API key (BYOK)</h3>
                 <label>
-                  API Key (stored locally in Tauri store, never logged)
+                  API Key (stored securely in Windows Credential Manager, never in settings.json)
                   <input
                     type="password"
                     autoComplete="off"
-                    value={settings.byokKeys[settings.aiProvider] ?? ""}
+                    value={byokDrafts[settings.aiProvider]}
                     onChange={(e) => {
-                      const key = settings.aiProvider as "gemini" | "groq" | "openrouter";
-                      updateSettings((s) => ({ ...s, byokKeys: { ...s.byokKeys, [key]: e.target.value } }));
+                      const provider = settings.aiProvider as ByokProvider;
+                      const value = e.target.value;
+                      setByokDrafts((prev) => ({ ...prev, [provider]: value }));
                     }}
-                    placeholder="Paste your free-tier API key…"
+                    placeholder={
+                      byokStatus[settings.aiProvider].configured
+                        ? "Saved securely — paste a new key to replace…"
+                        : "Paste your free-tier API key…"
+                    }
                   />
                 </label>
+                <div className="provider-config-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={
+                      byokBusy ||
+                      !byokStatusReady ||
+                      !byokDrafts[settings.aiProvider].trim() ||
+                      !byokStatus[settings.aiProvider].available
+                    }
+                    onClick={() => void handleSaveByokKey(settings.aiProvider as ByokProvider)}
+                  >
+                    {byokBusy ? "Saving…" : byokStatus[settings.aiProvider].configured ? "Replace key" : "Save key"}
+                  </button>
+                  {(byokStatus[settings.aiProvider].configured || byokMigration.pendingProviders.includes(settings.aiProvider as ByokProvider)) && (
+                    <button
+                      type="button"
+                      className="subtle-button"
+                      disabled={byokBusy}
+                      onClick={() => void handleClearByokKey(settings.aiProvider as ByokProvider)}
+                    >
+                      Clear key
+                    </button>
+                  )}
+                  {byokMigration.conflicts.includes(settings.aiProvider as ByokProvider) && (
+                    <button
+                      type="button"
+                      className="subtle-button"
+                      disabled={byokBusy}
+                      onClick={() => void handleDismissLegacyByok(settings.aiProvider as ByokProvider)}
+                    >
+                      Discard unresolved legacy key
+                    </button>
+                  )}
+                  <span className="inline-status">
+                    {byokNote ||
+                      (!byokStatusReady
+                        ? "Checking secure storage…"
+                        : !byokStatus[settings.aiProvider].available
+                          ? `Storage unavailable / error: ${byokStatus[settings.aiProvider].error ?? "Credential Manager unavailable."}`
+                          : byokStatus[settings.aiProvider].configured
+                            ? "Configured securely in Windows Credential Manager."
+                            : "Not configured.")}
+                  </span>
+                </div>
+                {byokMigration.pendingProviders.includes(settings.aiProvider as ByokProvider) && (
+                  <p className="safety-caption" role="status">
+                    {byokMigration.conflicts.includes(settings.aiProvider as ByokProvider)
+                      ? "A legacy plaintext key for this provider conflicts with an existing Credential Manager entry. It was NOT overwritten and NOT discarded. Save a new key to replace intentionally, or use \"Discard unresolved legacy key\" to remove only the legacy copy."
+                      : byokMigration.storageUnavailable || !byokStatus[settings.aiProvider].available
+                        ? "A legacy plaintext key is still present but secure storage is unavailable. It has NOT been discarded. Open the desktop app and resolve migration when Credential Manager is available."
+                        : "A legacy plaintext key is still pending migration and has NOT been discarded. It will be removed only after secure storage confirms the migration."}
+                  </p>
+                )}
                 <label>
                   Model ID
                   <input
