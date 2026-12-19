@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+reviews:
+  profile: assertive
+  review_progress: true
+  commit_status: true
+  auto_review:
+    drafts: false
+  path_instructions:
+    - path: "src-tauri/**"
+      instructions: |
+        Review Rust and Tauri changes for correctness, security, error handling,
+        platform-specific behavior, and credential handling. Never suggest logging
+        API keys, tokens, passwords, or other secrets. Check that secrets remain
+        in the Rust/backend boundary and are not exposed to frontend payloads.
+    - path: "src/**"
+      instructions: |
+        Review React and TypeScript changes for type safety, correct async state
+        handling, UI regressions, and consistency with existing project patterns.
+        Prefer minimal changes over introducing new abstractions or unrelated logic.
+    - path: ".github/workflows/**"
+      instructions: |
+        Review workflow triggers, permissions, dependency setup, and whether the
+        checks actually validate the project's frontend and Rust code. Prefer
+        least-privilege permissions.
