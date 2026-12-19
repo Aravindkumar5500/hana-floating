@@ -79,8 +79,7 @@ fn validate_ollama_url(raw: Option<&str>) -> Result<String, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("http://127.0.0.1:11434");
-    let parsed = url::Url::parse(candidate)
-        .map_err(|_| "Invalid Ollama URL format".to_string())?;
+    let parsed = url::Url::parse(candidate).map_err(|_| "Invalid Ollama URL format".to_string())?;
     if parsed.scheme() != "http" {
         return Err("Ollama URL must use http:// on localhost or 127.0.0.1".into());
     }
@@ -234,11 +233,35 @@ fn close_task_manager() -> Result<(), String> {
 fn is_protected_process(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "system" | "idle" | "smss" | "csrss" | "wininit" | "services" | "lsass" | "lsaiso"
-            | "winlogon" | "dwm" | "svchost" | "explorer" | "sihost" | "fontdrvhost"
-            | "audiodg" | "conhost" | "ctfmon" | "dllhost" | "runtimebroker" | "searchhost"
-            | "shellexperiencehost" | "startmenuexperiencehost" | "taskhostw" | "textinputhost"
-            | "wudfhost" | "msedgewebview2" | "ollama" | "terminal-buddy" | "terminal_buddy"
+        "system"
+            | "idle"
+            | "smss"
+            | "csrss"
+            | "wininit"
+            | "services"
+            | "lsass"
+            | "lsaiso"
+            | "winlogon"
+            | "dwm"
+            | "svchost"
+            | "explorer"
+            | "sihost"
+            | "fontdrvhost"
+            | "audiodg"
+            | "conhost"
+            | "ctfmon"
+            | "dllhost"
+            | "runtimebroker"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "startmenuexperiencehost"
+            | "taskhostw"
+            | "textinputhost"
+            | "wudfhost"
+            | "msedgewebview2"
+            | "ollama"
+            | "terminal-buddy"
+            | "terminal_buddy"
     )
 }
 
@@ -282,7 +305,9 @@ async fn open_windows_app(app_key: String) -> Result<String, String> {
             return Ok(format!("Opened {name}."));
         }
         if stdout.contains("NOT_FOUND") {
-            return Err(format!("Could not find an installed app matching “{query}”."));
+            return Err(format!(
+                "Could not find an installed app matching “{query}”."
+            ));
         }
         Err(format!("Could not launch “{query}”."))
     }
@@ -312,7 +337,9 @@ async fn close_windows_app(app_key: String) -> Result<String, String> {
             _ => query.clone(),
         };
         if is_protected_process(&search_term) {
-            return Err(format!("“{query}” is a protected system process and will not be closed."));
+            return Err(format!(
+                "“{query}” is a protected system process and will not be closed."
+            ));
         }
 
         let safe_q = search_term.replace('\'', "''");
@@ -335,7 +362,9 @@ async fn close_windows_app(app_key: String) -> Result<String, String> {
         if let Some(names) = stdout.strip_prefix("CLOSED:") {
             return Ok(format!("Closed {names}."));
         }
-        Err(format!("Windows blocked closing “{query}” (it may require administrator privileges)."))
+        Err(format!(
+            "Windows blocked closing “{query}” (it may require administrator privileges)."
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -436,7 +465,10 @@ async fn execute_os_tool(name: &str, args: &Value) -> String {
             Err(err) => format!("ERROR: {err}"),
         },
         "read_window_text" => {
-            let title = args.get("window_title").and_then(Value::as_str).map(str::to_string);
+            let title = args
+                .get("window_title")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             match read_window_text(title).await {
                 Ok(text) => text,
                 Err(err) => format!("ERROR: {err}"),
@@ -535,13 +567,21 @@ async fn ollama_tool_chat(payload: AiChatPayload) -> Result<AiChatResponse, Stri
             .json(&body)
             .send()
             .await
-            .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+            .map_err(|_| {
+                "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string()
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+            return Err(format!(
+                "Ollama returned {status}: {}",
+                text.chars().take(180).collect::<String>()
+            ));
         }
-        let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Ollama response: {e}"))?;
         let message = data.get("message").cloned().unwrap_or(Value::Null);
         let tool_calls = message
             .get("tool_calls")
@@ -607,7 +647,12 @@ async fn list_running_apps() -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Could not list running apps: {e}"))?;
         let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect())
     }
     #[cfg(not(windows))]
     {
@@ -720,7 +765,10 @@ fn show_pet_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn authorize_workspace(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+fn authorize_workspace(
+    path: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<String, String> {
     let root = PathBuf::from(path)
         .canonicalize()
         .map_err(|_| "That folder could not be opened".to_string())?;
@@ -786,13 +834,33 @@ fn is_supported_text(path: &Path) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "txt" | "md" | "markdown" | "json" | "csv" | "log" | "html" | "xml" | "yaml" | "yml"
-            | "toml" | "ini" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "py"
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "csv"
+            | "log"
+            | "html"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "rs"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "css"
+            | "py"
     )
 }
 
 #[tauri::command]
-fn read_workspace_text(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+fn read_workspace_text(
+    path: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<String, String> {
     let root = workspace_root(&state)?;
     let file = safe_workspace_path(&root, &path)?;
     if !file.is_file() || !is_supported_text(&file) {
@@ -805,7 +873,10 @@ fn read_workspace_text(path: String, state: tauri::State<'_, WorkspaceRoot>) -> 
 }
 
 #[tauri::command]
-fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<Vec<WorkspaceEntry>, String> {
+fn search_workspace(
+    query: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<Vec<WorkspaceEntry>, String> {
     let root = workspace_root(&state)?;
     let term = query.trim().to_lowercase();
     if term.is_empty() {
@@ -837,7 +908,11 @@ fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Re
                 pending.push((path.clone(), depth + 1));
                 continue;
             }
-            let name_match = item.file_name().to_string_lossy().to_lowercase().contains(&term);
+            let name_match = item
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&term);
             let content_match = if !name_match && is_supported_text(&path) {
                 std::fs::metadata(&path)
                     .map(|m| m.len() <= 500_000)
@@ -876,7 +951,11 @@ fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Re
 }
 
 #[tauri::command]
-fn move_workspace_file(from: String, to: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<(), String> {
+fn move_workspace_file(
+    from: String,
+    to: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<(), String> {
     let root = workspace_root(&state)?;
     move_workspace_file_inner(&root, &from, &to)
 }
@@ -969,13 +1048,22 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 .json(&body)
                 .send()
                 .await
-                .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+                .map_err(|_| {
+                    "Could not reach local Ollama. Start Ollama or switch to Local Mode."
+                        .to_string()
+                })?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+                return Err(format!(
+                    "Ollama returned {status}: {}",
+                    text.chars().take(180).collect::<String>()
+                ));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Ollama response: {e}"))?;
             let reply = data
                 .pointer("/message/content")
                 .and_then(Value::as_str)
@@ -990,7 +1078,9 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             let key = payload
                 .api_key
                 .filter(|k| !k.trim().is_empty())
-                .ok_or_else(|| "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string())?;
+                .ok_or_else(|| {
+                    "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string()
+                })?;
             let model = if payload.model.trim().is_empty() {
                 "gemini-2.0-flash"
             } else {
@@ -1000,7 +1090,11 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 .messages
                 .into_iter()
                 .map(|m| {
-                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    let role = if m.role == "assistant" {
+                        "model"
+                    } else {
+                        "user"
+                    };
                     json!({ "role": role, "parts": [{ "text": m.content }] })
                 })
                 .collect();
@@ -1021,9 +1115,15 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("Gemini returned {status}: {}", text.chars().take(180).collect::<String>()));
+                return Err(format!(
+                    "Gemini returned {status}: {}",
+                    text.chars().take(180).collect::<String>()
+                ));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid Gemini response: {e}"))?;
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Gemini response: {e}"))?;
             let reply = data
                 .pointer("/candidates/0/content/parts/0/text")
                 .and_then(Value::as_str)
@@ -1038,7 +1138,12 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             let key = payload
                 .api_key
                 .filter(|k| !k.trim().is_empty())
-                .ok_or_else(|| format!("Add your free {} API key in AI & Cost settings.", payload.provider))?;
+                .ok_or_else(|| {
+                    format!(
+                        "Add your free {} API key in AI & Cost settings.",
+                        payload.provider
+                    )
+                })?;
             let endpoint = if payload.provider == "groq" {
                 "https://api.groq.com/openai/v1/chat/completions"
             } else {
@@ -1065,9 +1170,16 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("{} returned {status}: {}", payload.provider, text.chars().take(180).collect::<String>()));
+                return Err(format!(
+                    "{} returned {status}: {}",
+                    payload.provider,
+                    text.chars().take(180).collect::<String>()
+                ));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid API response: {e}"))?;
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid API response: {e}"))?;
             let reply = data
                 .pointer("/choices/0/message/content")
                 .and_then(Value::as_str)
@@ -1149,7 +1261,9 @@ fn toggle_pet_focus(app: &AppHandle) {
 fn register_toggle_shortcut(app: &AppHandle) -> String {
     let primary = Shortcut::new(Some(Modifiers::ALT | Modifiers::SUPER), Code::KeyP);
     let fallback = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
-    let handler = |app: &AppHandle, _shortcut: &Shortcut, event: tauri_plugin_global_shortcut::ShortcutEvent| {
+    let handler = |app: &AppHandle,
+                   _shortcut: &Shortcut,
+                   event: tauri_plugin_global_shortcut::ShortcutEvent| {
         if event.state() == ShortcutState::Pressed {
             toggle_pet_focus(app);
         }
@@ -1317,7 +1431,9 @@ pub fn run() {
                 let mut last_ignore: Option<bool> = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(65));
-                    let Some(win) = handle.get_webview_window("main") else { continue };
+                    let Some(win) = handle.get_webview_window("main") else {
+                        continue;
+                    };
                     if !win.is_visible().unwrap_or(false) {
                         continue;
                     }
@@ -1405,9 +1521,15 @@ mod tests {
 
     #[test]
     fn sanitizes_shell_and_wildcard_characters() {
-        assert_eq!(sanitize_query("Chrome; calc.exe $(whoami) *", 60), "Chrome calc.exe whoami");
+        assert_eq!(
+            sanitize_query("Chrome; calc.exe $(whoami) *", 60),
+            "Chrome calc.exe whoami"
+        );
         assert_eq!(sanitize_query("'*?`|\n\r", 60), "");
-        assert_eq!(sanitize_query("Visual Studio Code", 60), "Visual Studio Code");
+        assert_eq!(
+            sanitize_query("Visual Studio Code", 60),
+            "Visual Studio Code"
+        );
     }
 
     #[test]
