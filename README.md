@@ -1,104 +1,58 @@
-# Hana — Floating macOS Desktop Companion
+# Terminal Buddy 3D
 
-A lightweight desktop companion that lives above your macOS apps. Hana combines an animated character with configurable wellbeing reminders and a simple focus timer, while staying out of the way during normal work.
+Terminal Buddy is a local-first Windows 11 desktop companion and task assistant with Blender-authored 3D creature mascots (**Mochi**, **Pip**, **Pebble**, **Spark**, plus **None** mini-bar-only mode). The companion stays transparent, always on top, and available from the system tray and global shortcut (`Alt+Win+P`, fallback `Alt+Shift+P`).
 
-<div align="center">
-  <img src="app-icon.svg" alt="Hana app icon" width="112" />
-  <p><strong>Tauri 2 · React 19 · TypeScript · Rust · macOS AppKit</strong></p>
-</div>
+Click the **capsule dock** below your mascot to open **Quick Chat**, trigger **Voice / Quick Command**, or open the menu (**Mini & Pets**, **Full Workspace**, size 80–120%, motion, Windows startup, Hide mini, and Quit).
 
-## What Hana does
+## AI & Cost Modes
 
-- **Floating companion window** — transparent, frameless, always-on-top window designed to sit above other apps without taking keyboard focus during normal use.
-- **Animated character** — custom 2D canvas rig with character selection, idle motion, walking, reactions, reminder animations, and other state-driven movement.
-- **Water reminders** — configurable reminders, with a default interval of 30 minutes.
-- **Eye-rest reminders** — configurable breaks, with a default interval of 20 minutes.
-- **Focus timer** — start a focus session with a configurable duration (default: 50 minutes).
-- **Done and snooze controls** — acknowledge a reminder or postpone it by five minutes.
-- **Quiet mode** — suppresses reminder behavior and companion bubbles while enabled.
-- **Idle-aware scheduling** — pauses reminder countdowns while the Mac is idle, rather than firing a burst of overdue reminders when you return.
-- **Persistent settings** — saves reminder intervals, quiet mode, and selected character locally between launches.
-- **Native notifications and menu-bar controls** — uses the Tauri notification plugin and native tray/menu events for showing, hiding, and opening settings.
+- **Local Tools (\$0 · Offline, default):** Notes, folder-scoped file search/previews, checklists, and pet commands with zero network calls.
+- **Ollama Local (\$0 · Private):** Connects to `http://127.0.0.1:11434` (configured for `qwen2.5:1.5b` out of the box).
+- **Optional Free-Tier BYOK:** Bring your own free API key for Gemini AI Studio, Groq, or OpenRouter `:free` models in **AI & Cost** (stored locally on this device).
 
-## How it is built
+File access starts only after you choose a workspace folder; search and text previews stay inside that folder, and file moves/renames require preview + approval.
 
-Hana is split into three main layers:
+## Run on Windows 11
 
-| Layer | Responsibility |
-| --- | --- |
-| React + TypeScript | Companion UI, controls, settings, reminder state, and canvas rendering |
-| Companion engine | Animation state machine, character rig, pointer interactions, and desktop movement |
-| Tauri 2 + Rust | Native window commands, menu/tray integration, notifications, and macOS window behavior |
-| macOS AppKit integration | Floating-window level, Spaces behavior, focus handling, screen work area, and idle-time lookup |
+Install Node.js LTS, Rust through rustup, Visual Studio Build Tools with the **Desktop development with C++** workload, and WebView2 (included with Windows 11).
 
-The animation engine is kept separate from React rendering so the canvas animation loop can run without forcing the whole interface to re-render on every frame.
-
-## Tech stack
-
-- **Desktop:** Tauri 2
-- **Frontend:** React 19, TypeScript, Vite
-- **Native layer:** Rust
-- **macOS integration:** AppKit, IOKit, CoreFoundation
-- **Notifications:** Tauri notification plugin
-- **Rendering:** Canvas 2D and a custom character/pose/sprite system
-
-## Run locally
-
-### Requirements
-
-- macOS for the full native companion behavior
-- Node.js and npm
-- Rust toolchain
-- Xcode Command Line Tools
-
-### Development
-
-```bash
-git clone https://github.com/Aravindkumar5500/hana-floating.git
-cd hana-floating
+```powershell
 npm install
 npm run tauri dev
 ```
 
-### Build an app bundle
+Click the mascot to greet it; drag to move it across the screen. Press **M** to open the menu, **Escape** to close popovers, and focus the mascot to nudge it with arrow keys (Shift + arrow moves farther).
 
-```bash
+Preferences are stored locally in `%APPDATA%\dev.hana.terminalbuddy`. Logs stay on the device under `%LOCALAPPDATA%\dev.hana.terminalbuddy\logs`.
+
+## Character Source and Export
+
+`artwork/terminal-buddy.blend` and `tools/build_pets.py` generate the 4 creature GLBs (`public/models/pets/*.glb`) and transparent fallback renders (`*-fallback.png`):
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --background --python tools/build_pets.py
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --background --python tools/validate_asset.py
+```
+
+Normal app builds use the checked-in `public/models/pets/*.glb` and `*-fallback.png`; they do not need Blender. Each asset includes 8 clips (`Startup`, `Idle`, `Blink`, `Wave`, `Thinking`, `Speaking`, `Drag`, `Land`) under 25,000 triangles and 5 MB.
+
+## Build and Verify
+
+```powershell
+npm test
+npm run build
+cargo test --manifest-path src-tauri\Cargo.toml
+npm run test:e2e
 npm run tauri build
 ```
 
-The Tauri bundle is configured to produce a macOS DMG. Distribution signing and notarization require the appropriate Apple Developer ID setup.
+## Structure
 
-## Repository layout
-
-```text
-src/
-  components/   Companion, controls, and settings UI
-  lib/          Tauri bridge and reminder state/hooks
-  rig/          Character definitions, drawing, poses, and animation engine
-src-tauri/
-  src/          Rust commands and macOS-native window integration
-  capabilities/ Tauri permissions/capabilities
-  icons/        App icons
-tools/          Artwork and sprite-generation utilities
-```
-
-## Privacy and current scope
-
-Hana's current implementation is a local desktop companion. It does **not** include:
-
-- LLM or cloud-AI conversations
-- Microphone access, voice input, or voice output
-- Screen capture or reading the contents of other apps
-- A Live2D model or Live2D runtime
-
-Reminder settings are stored locally in the app's webview storage. macOS notification permission is requested when a notification needs to be sent. The native idle-time command reads system idle duration; it does not capture screen content.
-
-## Current status
-
-The repository contains the Tauri, React, TypeScript, and Rust implementation described above. A successful build or runtime test on another developer's Mac is not implied by this README; verify the app on the target macOS version before distributing it.
-
-Known release work includes testing native notifications and idle detection across supported macOS versions, validating window behavior across Spaces/full-screen apps and multiple displays, and signing/notarizing the DMG for distribution.
-
-## Contributing
-
-This is a personal project and is evolving. Issues and focused pull requests are welcome.
+- `src/PetCanvas.tsx` — Three.js scene, dynamic GLB loading, 8-clip playback, recurring blink, and PNG fallback
+- `src/petCatalog.ts`, `src/petState.ts`, `src/settings.ts` — mascot catalog, sticky-fallback state machine, and synced local preferences
+- `src/MiniChatPopover.tsx`, `src/PetsGallery.tsx` — inline quick chat and MetaMuse-style Mini & Pets gallery
+- `src/aiClient.ts`, `src/AssistantWorkspace.tsx`, `src/assistantData.ts` — \$0 AI router, folder-scoped files, notes, checklists, and history
+- `src/App.tsx`, `src/styles.css` — 3-button capsule dock, greeting bubble, and workspace styling
+- `tools/build_pets.py`, `tools/validate_asset.py` — procedural Blender 5.3 builder and GLB validator
+- `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json` — tray, global shortcut, transparent click-through, and Rust AI proxy
+- `e2e/`, `src/*.test.ts` — Windows WebDriver and frontend unit tests

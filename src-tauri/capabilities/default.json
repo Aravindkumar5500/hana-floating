@@ -1,12 +1,24 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the floating companion window",
+  "description": "Permissions for the floating companion and assistant windows",
   "windows": [
-    "main"
+    "main",
+    "assistant"
   ],
   "permissions": [
     "core:default",
-    "notification:default"
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-position",
+    "core:window:allow-set-size",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "store:default",
+    "autostart:default",
+    "dialog:allow-open",
+    "global-shortcut:default",
+    "wdio:default"
   ]
 }

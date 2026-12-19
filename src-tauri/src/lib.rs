@@ -1,451 +1,1448 @@
-#[cfg(target_os = "macos")]
-mod macos;
+mod google_oauth;
 
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewWindow, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// Where the character actually is inside the window, in window-local logical pixels,
-/// plus whether the frontend wants the window to stay clickable regardless (dragging).
+const PET_WINDOW_W: f64 = 360.0;
+const PET_WINDOW_H: f64 = 520.0;
+
 #[derive(Default)]
-struct Interaction {
-    hit: Mutex<Option<(f64, f64, f64, f64)>>,
-    force_interactive: Mutex<bool>,
-    ignoring: Mutex<bool>,
+struct WorkspaceRoot(Mutex<Option<PathBuf>>);
+
+#[derive(Default)]
+struct ShortcutStateLabel(Mutex<String>);
+
+#[derive(Default)]
+struct OverlayInteractive(Mutex<bool>);
+
+#[derive(Serialize)]
+struct WorkspaceEntry {
+    path: String,
+    name: String,
+    is_dir: bool,
+    size: u64,
+    modified: Option<u64>,
 }
 
-/// Seconds since the last keyboard/mouse event, via IOKit's `HIDIdleTime`.
-///
-/// The byte-string literals must end in a real NUL. The original version used
-/// `b"IOHIDSystem\\0"`, which is a backslash followed by a zero, so `IOServiceMatching`
-/// received a malformed, unterminated C string, the lookup never matched, and this
-/// always returned 0 - which is why idle-pause never triggered.
-#[tauri::command]
-fn idle_seconds() -> u64 {
-    #[cfg(debug_assertions)]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static LOGGED: AtomicBool = AtomicBool::new(false);
-        if !LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!("hana: frontend reached idle_seconds()");
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::ffi::c_void;
-        #[link(name = "IOKit", kind = "framework")]
-        extern "C" {
-            fn IOServiceGetMatchingService(master_port: u32, matching: *const c_void) -> u32;
-            fn IOServiceMatching(name: *const i8) -> *mut c_void;
-            fn IORegistryEntryCreateCFProperty(
-                entry: u32,
-                key: *const c_void,
-                allocator: *const c_void,
-                options: u32,
-            ) -> *const c_void;
-            fn IOObjectRelease(object: u32) -> i32;
-        }
-        #[link(name = "CoreFoundation", kind = "framework")]
-        extern "C" {
-            fn CFStringCreateWithCString(
-                alloc: *const c_void,
-                c_str: *const i8,
-                encoding: u32,
-            ) -> *const c_void;
-            fn CFNumberGetValue(
-                number: *const c_void,
-                number_type: i32,
-                value_ptr: *mut i64,
-            ) -> bool;
-            fn CFRelease(cf: *const c_void);
-        }
-        const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-        const K_CF_NUMBER_S_INT64_TYPE: i32 = 4;
+#[derive(Serialize)]
+struct OllamaStatus {
+    running: bool,
+    url: String,
+    models: Vec<String>,
+    error: Option<String>,
+}
 
-        unsafe {
-            let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
-            if matching.is_null() {
-                return 0;
-            }
-            let service = IOServiceGetMatchingService(0, matching);
-            if service == 0 {
-                return 0;
-            }
-            let key = CFStringCreateWithCString(
-                std::ptr::null(),
-                c"HIDIdleTime".as_ptr(),
-                K_CF_STRING_ENCODING_UTF8,
+#[derive(Deserialize)]
+struct AiMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiChatPayload {
+    provider: String,
+    model: String,
+    ollama_url: Option<String>,
+    api_key: Option<String>,
+    system_prompt: Option<String>,
+    messages: Vec<AiMessage>,
+}
+
+#[derive(Serialize)]
+struct AiChatResponse {
+    reply: String,
+    provider: String,
+    model: String,
+}
+
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{stripped}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
+fn validate_ollama_url(raw: Option<&str>) -> Result<String, String> {
+    let candidate = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:11434");
+    let parsed = url::Url::parse(candidate)
+        .map_err(|_| "Invalid Ollama URL format".to_string())?;
+    if parsed.scheme() != "http" {
+        return Err("Ollama URL must use http:// on localhost or 127.0.0.1".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Ollama URL must not contain credentials".into());
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err("Ollama URL must point strictly to localhost or 127.0.0.1".into());
+    }
+    let port = parsed.port().unwrap_or(11434);
+    Ok(format!("http://{host}:{port}"))
+}
+
+fn sanitize_query(raw: &str, max_len: usize) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_len)
+        .collect()
+}
+
+fn workspace_root(state: &WorkspaceRoot) -> Result<PathBuf, String> {
+    state
+        .0
+        .lock()
+        .map_err(|_| "Workspace is unavailable".to_string())?
+        .clone()
+        .ok_or_else(|| "Choose a workspace folder first".to_string())
+}
+
+fn safe_workspace_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if relative.is_empty() || Path::new(relative).is_absolute() {
+        return Err("Choose a file inside the selected workspace".into());
+    }
+    let candidate = root.join(relative);
+    let resolved = candidate
+        .canonicalize()
+        .map_err(|_| "That path is no longer available".to_string())?;
+    if !resolved.starts_with(root) {
+        return Err("The path is outside the selected workspace".into());
+    }
+    Ok(resolved)
+}
+
+fn move_workspace_file_inner(root: &Path, from: &str, to: &str) -> Result<(), String> {
+    let source = safe_workspace_path(root, from)?;
+    if !source.is_file() {
+        return Err("Only files can be moved or renamed".into());
+    }
+    let trimmed_to = to.trim();
+    if trimmed_to.is_empty() || Path::new(trimmed_to).is_absolute() {
+        return Err("Enter a destination inside the selected folder".into());
+    }
+    let destination = root.join(trimmed_to);
+    let Some(Component::Normal(file_name)) = destination.components().last() else {
+        return Err("Invalid destination file name".into());
+    };
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "Invalid destination".to_string())?;
+    let resolved_parent = parent.canonicalize().map_err(|_| {
+        "The destination folder must already exist in the selected workspace".to_string()
+    })?;
+    if !resolved_parent.starts_with(root) {
+        return Err("The destination is outside the selected workspace".into());
+    }
+    let target = resolved_parent.join(file_name);
+    if target.exists() {
+        return Err("A file already exists at the destination".into());
+    }
+    std::fs::rename(source, target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_assistant(app: AppHandle) -> Result<(), String> {
+    open_assistant_tab(app, None)
+}
+
+#[tauri::command]
+fn open_mini_and_pets(app: AppHandle) -> Result<(), String> {
+    open_assistant_tab(app, Some("pets".to_string()))
+}
+
+#[tauri::command]
+fn open_assistant_with_tab(app: AppHandle, tab: String) -> Result<(), String> {
+    open_assistant_tab(app, Some(tab))
+}
+
+#[tauri::command]
+fn open_file_manager() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .spawn()
+            .map_err(|e| format!("Could not open File Explorer: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("File Manager shortcut is only supported on Windows".into())
+    }
+}
+
+#[tauri::command]
+fn open_task_manager() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("taskmgr.exe")
+            .spawn()
+            .map_err(|e| format!("Could not open Task Manager: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Task Manager is only supported on Windows".into())
+    }
+}
+
+#[tauri::command]
+fn close_task_manager() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$procs = Get-Process -Name Taskmgr -ErrorAction SilentlyContinue; if (-not $procs) { Write-Output 'NOT_RUNNING'; exit 0 }; $closed = $false; foreach ($p in $procs) { if ($p.CloseMainWindow()) { $closed = $true } }; if (-not $closed) { Stop-Process -Name Taskmgr -Force -ErrorAction Stop }; Write-Output 'CLOSED'",
+            ])
+            .output()
+            .map_err(|e| format!("Could not check Task Manager: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.contains("NOT_RUNNING") {
+            return Err("Task Manager is not currently running.".into());
+        }
+        if out.status.success() {
+            return Ok(());
+        }
+        return Err("Windows blocked closing Task Manager (it may be running with administrator privileges).".into());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Task Manager is only supported on Windows".into())
+    }
+}
+
+fn is_protected_process(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "system" | "idle" | "smss" | "csrss" | "wininit" | "services" | "lsass" | "lsaiso"
+            | "winlogon" | "dwm" | "svchost" | "explorer" | "sihost" | "fontdrvhost"
+            | "audiodg" | "conhost" | "ctfmon" | "dllhost" | "runtimebroker" | "searchhost"
+            | "shellexperiencehost" | "startmenuexperiencehost" | "taskhostw" | "textinputhost"
+            | "wudfhost" | "msedgewebview2" | "ollama" | "terminal-buddy" | "terminal_buddy"
+    )
+}
+
+#[tauri::command]
+async fn open_windows_app(app_key: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let query = sanitize_query(&app_key, 60);
+        if query.is_empty() {
+            return Err("Provide a valid app name to open.".into());
+        }
+        let lowered = query.to_ascii_lowercase();
+        if lowered == "file manager" || lowered == "file explorer" || lowered == "explorer" {
+            std::process::Command::new("explorer.exe")
+                .spawn()
+                .map_err(|e| format!("Could not open File Explorer: {e}"))?;
+            return Ok("Opened File Explorer.".into());
+        }
+        if lowered == "task manager" || lowered == "taskmgr" {
+            std::process::Command::new("taskmgr.exe")
+                .spawn()
+                .map_err(|e| format!("Could not open Task Manager: {e}"))?;
+            return Ok("Opened Task Manager.".into());
+        }
+
+        let safe_q = query.replace('\'', "''");
+        let output = tauri::async_runtime::spawn_blocking(move || {
+            let script = format!(
+                "$q = '{safe_q}'; $apps = Get-StartApps | Where-Object {{ $_.Name -like \"*$q*\" }}; if (-not $apps) {{ Write-Output 'NOT_FOUND'; exit 0 }}; $exact = $apps | Where-Object {{ $_.Name -ieq $q }} | Select-Object -First 1; $pick = if ($exact) {{ $exact }} else {{ $apps | Select-Object -First 1 }}; Start-Process explorer.exe -ArgumentList \"shell:AppsFolder\\$($pick.AppID)\"; Write-Output \"OPENED:$($pick.Name)\""
             );
-            if key.is_null() {
-                IOObjectRelease(service);
-                return 0;
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not search installed apps: {e}"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Some(name) = stdout.strip_prefix("OPENED:") {
+            return Ok(format!("Opened {name}."));
+        }
+        if stdout.contains("NOT_FOUND") {
+            return Err(format!("Could not find an installed app matching “{query}”."));
+        }
+        Err(format!("Could not launch “{query}”."))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app_key;
+        Err("App launcher is only supported on Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn close_windows_app(app_key: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let query = sanitize_query(&app_key, 60);
+        if query.len() < 2 {
+            return Err("Provide at least 2 characters for the app name to close.".into());
+        }
+        let lowered = query.to_ascii_lowercase();
+        let search_term = match lowered.as_str() {
+            "task manager" | "taskmgr" | "task manger" => "taskmgr".to_string(),
+            "camera" => "camera".to_string(),
+            "calculator" | "calc" => "calculator".to_string(),
+            "file manager" | "file explorer" => {
+                return Err("File Explorer shares the Windows desktop shell process, so I won’t force-close it.".into());
             }
-            let value = IORegistryEntryCreateCFProperty(service, key, std::ptr::null(), 0);
-            CFRelease(key);
-            IOObjectRelease(service);
-            if value.is_null() {
-                return 0;
-            }
-            let mut nanos: i64 = 0;
-            let ok = CFNumberGetValue(value, K_CF_NUMBER_S_INT64_TYPE, &mut nanos);
-            CFRelease(value);
-            if ok && nanos > 0 {
-                (nanos as u64) / 1_000_000_000
+            _ => query.clone(),
+        };
+        if is_protected_process(&search_term) {
+            return Err(format!("“{query}” is a protected system process and will not be closed."));
+        }
+
+        let safe_q = search_term.replace('\'', "''");
+        let output = tauri::async_runtime::spawn_blocking(move || {
+            let script = format!(
+                "$q = '{safe_q}'; $blocked = @('system','idle','smss','csrss','wininit','services','lsass','winlogon','dwm','svchost','explorer','sihost','fontdrvhost','terminal-buddy','terminal_buddy'); $procs = Get-Process | Where-Object {{ ($_.ProcessName -like \"*$q*\" -or $_.MainWindowTitle -like \"*$q*\") -and ($blocked -notcontains $_.ProcessName.ToLower()) }}; if (-not $procs) {{ Write-Output 'NOT_RUNNING'; exit 0 }}; $names = @(); foreach ($p in $procs) {{ $names += $p.ProcessName; if (-not $p.CloseMainWindow()) {{ Stop-Process -Id $p.Id -Force -ErrorAction Stop }} }}; Write-Output \"CLOSED:$(($names | Sort-Object -Unique) -join ', ')\""
+            );
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not close {query}: {e}"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if stdout.contains("NOT_RUNNING") {
+            return Err(format!("No running app matched “{query}”."));
+        }
+        if let Some(names) = stdout.strip_prefix("CLOSED:") {
+            return Ok(format!("Closed {names}."));
+        }
+        Err(format!("Windows blocked closing “{query}” (it may require administrator privileges)."))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app_key;
+        Err("App closing is only supported on Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn read_window_text(window_title: Option<String>) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let query = sanitize_query(window_title.as_deref().unwrap_or(""), 60);
+        let safe_q = query.replace('\'', "''");
+        let output = tauri::async_runtime::spawn_blocking(move || {
+            let script = format!(
+                r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$q = '{safe_q}'
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+$target = $null
+foreach ($w in $wins) {{
+  $name = $w.Current.Name
+  if (-not $name -or $name -like '*Terminal Buddy*' -or $name -eq 'Program Manager') {{ continue }}
+  if ($q -eq '' -or $name -like "*$q*") {{
+    $target = $w
+    break
+  }}
+}}
+if (-not $target) {{
+  Write-Output 'WINDOW_NOT_FOUND'
+  exit 0
+}}
+$winName = $target.Current.Name
+$elems = $target.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$seen = New-Object 'System.Collections.Generic.HashSet[string]'
+$lines = New-Object 'System.Collections.Generic.List[string]'
+foreach ($e in $elems) {{
+  if ($lines.Count -ge 60) {{ break }}
+  $n = $e.Current.Name
+  if ($n -and $n.Trim().Length -gt 1 -and $n.Trim().Length -lt 180) {{
+    $clean = $n.Trim() -replace '\s+', ' '
+    if ($seen.Add($clean)) {{
+      $lines.Add($clean)
+    }}
+  }}
+}}
+Write-Output ("WINDOW:" + $winName)
+$lines -join "`n"
+"#
+            );
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not read window content: {e}"))?;
+
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if text == "WINDOW_NOT_FOUND" || text.is_empty() {
+            return Err(if query.is_empty() {
+                "No readable desktop window was found.".into()
             } else {
-                0
+                format!("No open window matched “{query}”.")
+            });
+        }
+        Ok(text.chars().take(2400).collect())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window_title;
+        Err("Window reading is only supported on Windows".into())
+    }
+}
+
+async fn execute_os_tool(name: &str, args: &Value) -> String {
+    match name {
+        "open_app" => {
+            let app = args.get("name").and_then(Value::as_str).unwrap_or("");
+            match open_windows_app(app.to_string()).await {
+                Ok(msg) => msg,
+                Err(err) => format!("ERROR: {err}"),
             }
         }
+        "close_app" => {
+            let app = args.get("name").and_then(Value::as_str).unwrap_or("");
+            match close_windows_app(app.to_string()).await {
+                Ok(msg) => msg,
+                Err(err) => format!("ERROR: {err}"),
+            }
+        }
+        "list_running_apps" => match list_running_apps().await {
+            Ok(list) if !list.is_empty() => format!("Open windows: {}", list.join(" | ")),
+            Ok(_) => "No visible desktop windows found.".into(),
+            Err(err) => format!("ERROR: {err}"),
+        },
+        "read_window_text" => {
+            let title = args.get("window_title").and_then(Value::as_str).map(str::to_string);
+            match read_window_text(title).await {
+                Ok(text) => text,
+                Err(err) => format!("ERROR: {err}"),
+            }
+        }
+        "get_system_stats" => match get_system_stats().await {
+            Ok(stats) => stats,
+            Err(err) => format!("ERROR: {err}"),
+        },
+        other => format!("ERROR: Unknown tool '{other}'"),
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        0
+}
+
+#[tauri::command]
+async fn ollama_tool_chat(payload: AiChatPayload) -> Result<AiChatResponse, String> {
+    let base = validate_ollama_url(payload.ollama_url.as_deref())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let system = payload.system_prompt.unwrap_or_else(|| {
+        "You are Terminal Buddy, a helpful Windows desktop assistant. Use the provided tools whenever the user asks to open/close an app, read text inside an open window (like Settings or Windows Update), list running apps, or check CPU/RAM. NEVER pretend you performed an action or claim what is on screen without calling a tool first. Report only real tool results concisely.".to_string()
+    });
+
+    let tools = json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "open_app",
+                "description": "Open any installed Windows desktop or Store app by name (e.g. Settings, Camera, Chrome, Spotify, File Explorer, Task Manager).",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string", "description": "App name to launch" } },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "close_app",
+                "description": "Close a running non-system Windows app by name or window title.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string", "description": "Running app name to close" } },
+                    "required": ["name"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_running_apps",
+                "description": "Read the titles of all currently open desktop application windows.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_window_text",
+                "description": "Read visible UI text inside an open Windows application window (read-only) to inspect its contents, status, or settings.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "window_title": { "type": "string", "description": "Optional partial window title (e.g. Settings, Notepad). Omit to read the top desktop window." }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_system_stats",
+                "description": "Read live Windows CPU usage percentage and RAM usage.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }
+    ]);
+
+    let mut msgs = vec![json!({ "role": "system", "content": system })];
+    for m in payload.messages {
+        msgs.push(json!({ "role": m.role, "content": m.content }));
     }
-}
 
-/// Lets the webview report errors into the dev log. Debug diagnostics only.
-#[tauri::command]
-fn hana_log(msg: String) {
-    eprintln!("hana[web]: {msg}");
-}
+    for _round in 0..3 {
+        let body = json!({
+            "model": payload.model,
+            "messages": msgs,
+            "tools": tools,
+            "stream": false
+        });
+        let resp = client
+            .post(format!("{base}/api/chat"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+        }
+        let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+        let message = data.get("message").cloned().unwrap_or(Value::Null);
+        let tool_calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
 
-/// Dev-only: dump text (a PNG data URL) next to the logs so the rig can be inspected
-/// without depending on the window being visible on screen.
-#[tauri::command]
-fn save_text(name: String, contents: String) -> Result<String, String> {
-    let dir = std::env::temp_dir().join("hana-frames");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let safe: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
-    let path = dir.join(format!("{safe}.txt"));
-    std::fs::write(&path, contents).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
-}
+        if tool_calls.is_empty() {
+            let reply = message
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("Done.")
+                .trim()
+                .to_string();
+            return Ok(AiChatResponse {
+                reply,
+                provider: "ollama".into(),
+                model: payload.model,
+            });
+        }
 
-/// Re-apply the native floating configuration and order the window in without activating.
-fn present(window: &WebviewWindow) {
-    let _ = window.show();
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(e) = macos::configure_companion_window(window) {
-            eprintln!("hana: could not configure companion window: {e}");
+        msgs.push(message);
+        for call in tool_calls {
+            let fname = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args = call
+                .pointer("/function/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            log::info!(target: "terminal_buddy", "ollama_tool_call name={fname}");
+            let result = execute_os_tool(fname, &args).await;
+            msgs.push(json!({
+                "role": "tool",
+                "name": fname,
+                "content": result
+            }));
         }
     }
-    #[cfg(not(target_os = "macos"))]
+
+    Ok(AiChatResponse {
+        reply: "Completed tool steps — ask if you want me to check anything else inside an open window.".into(),
+        provider: "ollama".into(),
+        model: payload.model,
+    })
+}
+
+#[tauri::command]
+async fn list_running_apps() -> Result<Vec<String>, String> {
+    #[cfg(windows)]
     {
-        let _ = window.set_always_on_top(true);
+        let output = tauri::async_runtime::spawn_blocking(|| {
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -ExpandProperty MainWindowTitle | Sort-Object -Unique | Select-Object -First 20",
+                ])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not list running apps: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
     }
+    #[cfg(not(windows))]
+    {
+        Ok(vec![])
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn start_pet_drag(
+    window: WebviewWindow,
+    overlay: tauri::State<'_, OverlayInteractive>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = overlay.0.lock() {
+        *guard = true;
+    }
+    let _ = window.set_ignore_cursor_events(false);
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_system_stats() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let output = tauri::async_runtime::spawn_blocking(|| {
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; $os = Get-CimInstance Win32_OperatingSystem; $tot = [math]::Round($os.TotalVisibleMemorySize/1MB,1); $free = [math]::Round($os.FreePhysicalMemory/1MB,1); $used = [math]::Round($tot - $free,1); Write-Output \"CPU: $([math]::Round($cpu))% | RAM: $used / $tot GB ($free GB free)\"",
+                ])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not read system stats: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if text.is_empty() {
+            Err("Could not read CPU/RAM metrics.".into())
+        } else {
+            Ok(text)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("System stats are only supported on Windows".into())
+    }
+}
+
+fn open_assistant_tab(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    let window = app
+        .get_webview_window("assistant")
+        .ok_or_else(|| "Assistant window is unavailable".to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.unminimize().ok();
+    window.set_focus().map_err(|e| e.to_string())?;
+    if let Some(target_tab) = tab {
+        let _ = app.emit("assistant://navigate", target_tab);
+    }
+    if let Some(pet) = app.get_webview_window("main") {
+        let _ = pet.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn assistant_is_visible(app: AppHandle) -> Result<bool, String> {
+    app.get_webview_window("assistant")
+        .ok_or_else(|| "Assistant window is unavailable".to_string())?
+        .is_visible()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_shortcut_label(state: tauri::State<'_, ShortcutStateLabel>) -> String {
+    state
+        .0
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "Alt+Shift+P".to_string())
+}
+
+#[tauri::command]
+fn set_pet_state(app: AppHandle, state: String) {
+    let _ = app.emit("pet://state", state);
+}
+
+#[tauri::command]
+fn notify_pet_changed(app: AppHandle, pet_id: String) {
+    let _ = app.emit("pet://changed", pet_id);
+}
+
+#[tauri::command]
+fn notify_settings_changed(app: AppHandle) {
+    let _ = app.emit("settings://updated", ());
+}
+
+#[tauri::command]
+fn notify_sentinel_changed(app: AppHandle) {
+    let _ = app.emit("sentinel://updated", ());
+}
+
+#[tauri::command]
+fn notify_notifications_changed(app: AppHandle) {
+    let _ = app.emit("notifications://updated", ());
+}
+
+#[tauri::command]
+fn show_pet_window(app: AppHandle) {
+    show_pet(&app);
+}
+
+#[tauri::command]
+fn authorize_workspace(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+    let root = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "That folder could not be opened".to_string())?;
+    if !root.is_dir() {
+        return Err("Choose a folder".into());
+    }
+    let display = strip_verbatim_prefix(&root);
+    *state
+        .0
+        .lock()
+        .map_err(|_| "Workspace is unavailable".to_string())? = Some(root);
+    Ok(display)
+}
+
+#[tauri::command]
+fn list_workspace_files(
+    relative: Option<String>,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<Vec<WorkspaceEntry>, String> {
+    let root = workspace_root(&state)?;
+    let folder = match relative.as_deref().filter(|p| !p.is_empty()) {
+        Some(path) => safe_workspace_path(&root, path)?,
+        None => root.clone(),
+    };
+    if !folder.is_dir() {
+        return Err("That folder is no longer available".into());
+    }
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(&folder).map_err(|e| e.to_string())? {
+        let item = item.map_err(|e| e.to_string())?;
+        let kind = item.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            continue;
+        }
+        let metadata = item.metadata().map_err(|e| e.to_string())?;
+        let path = item.path();
+        let rel = path.strip_prefix(&root).map_err(|e| e.to_string())?;
+        entries.push(WorkspaceEntry {
+            path: rel.to_string_lossy().replace('\\', "/"),
+            name: item.file_name().to_string_lossy().into_owned(),
+            is_dir: kind.is_dir(),
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries.truncate(300);
+    Ok(entries)
+}
+
+fn is_supported_text(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "txt" | "md" | "markdown" | "json" | "csv" | "log" | "html" | "xml" | "yaml" | "yml"
+            | "toml" | "ini" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "py"
+    )
+}
+
+#[tauri::command]
+fn read_workspace_text(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+    let root = workspace_root(&state)?;
+    let file = safe_workspace_path(&root, &path)?;
+    if !file.is_file() || !is_supported_text(&file) {
+        return Err("Preview is available for supported text files only".into());
+    }
+    if std::fs::metadata(&file).map_err(|e| e.to_string())?.len() > 1_000_000 {
+        return Err("This file is larger than the 1 MB preview limit".into());
+    }
+    std::fs::read_to_string(file).map_err(|_| "This file could not be read as UTF-8 text".into())
+}
+
+#[tauri::command]
+fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<Vec<WorkspaceEntry>, String> {
+    let root = workspace_root(&state)?;
+    let term = query.trim().to_lowercase();
+    if term.is_empty() {
+        return Err("Enter a search term".into());
+    }
+    let mut pending = vec![(root.clone(), 0usize)];
+    let mut found = Vec::new();
+    let mut visited = 0usize;
+    while let Some((folder, depth)) = pending.pop() {
+        if depth > 6 {
+            continue;
+        }
+        let Ok(items) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for item in items.flatten() {
+            visited += 1;
+            if visited > 5000 || found.len() >= 100 {
+                break;
+            }
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = item.path();
+            if kind.is_dir() {
+                pending.push((path.clone(), depth + 1));
+                continue;
+            }
+            let name_match = item.file_name().to_string_lossy().to_lowercase().contains(&term);
+            let content_match = if !name_match && is_supported_text(&path) {
+                std::fs::metadata(&path)
+                    .map(|m| m.len() <= 500_000)
+                    .unwrap_or(false)
+                    && std::fs::read_to_string(&path)
+                        .map(|text| text.to_lowercase().contains(&term))
+                        .unwrap_or(false)
+            } else {
+                false
+            };
+            if name_match || content_match {
+                let Ok(metadata) = item.metadata() else {
+                    continue;
+                };
+                let Ok(rel) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                found.push(WorkspaceEntry {
+                    path: rel.to_string_lossy().replace('\\', "/"),
+                    name: item.file_name().to_string_lossy().into_owned(),
+                    is_dir: false,
+                    size: metadata.len(),
+                    modified: metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()),
+                });
+            }
+        }
+        if visited > 5000 || found.len() >= 100 {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+#[tauri::command]
+fn move_workspace_file(from: String, to: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<(), String> {
+    let root = workspace_root(&state)?;
+    move_workspace_file_inner(&root, &from, &to)
+}
+
+#[tauri::command]
+async fn ollama_status(base_url: Option<String>) -> OllamaStatus {
+    let url = match validate_ollama_url(base_url.as_deref()) {
+        Ok(u) => u,
+        Err(err) => {
+            return OllamaStatus {
+                running: false,
+                url: base_url.unwrap_or_default(),
+                models: vec![],
+                error: Some(err),
+            }
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return OllamaStatus {
+                running: false,
+                url,
+                models: vec![],
+                error: Some(err.to_string()),
+            }
+        }
+    };
+    match client.get(format!("{url}/api/tags")).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            let models = body
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            OllamaStatus {
+                running: true,
+                url,
+                models,
+                error: None,
+            }
+        }
+        Ok(resp) => OllamaStatus {
+            running: false,
+            url,
+            models: vec![],
+            error: Some(format!("HTTP {}", resp.status())),
+        },
+        Err(_) => OllamaStatus {
+            running: false,
+            url,
+            models: vec![],
+            error: Some("Ollama is not running on this device.".into()),
+        },
+    }
+}
+
+#[tauri::command]
+async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(35))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let system = payload.system_prompt.unwrap_or_else(|| {
+        "You are Terminal Buddy, a friendly, concise floating desktop companion.".to_string()
+    });
+
+    match payload.provider.as_str() {
+        "ollama" => {
+            let base = validate_ollama_url(payload.ollama_url.as_deref())?;
+            let mut msgs = vec![json!({ "role": "system", "content": system })];
+            for m in payload.messages {
+                msgs.push(json!({ "role": m.role, "content": m.content }));
+            }
+            let body = json!({
+                "model": payload.model,
+                "messages": msgs,
+                "stream": false
+            });
+            let resp = client
+                .post(format!("{base}/api/chat"))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+            }
+            let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+            let reply = data
+                .pointer("/message/content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Ollama did not return a message.".to_string())?;
+            Ok(AiChatResponse {
+                reply: reply.to_string(),
+                provider: payload.provider,
+                model: payload.model,
+            })
+        }
+        "gemini" => {
+            let key = payload
+                .api_key
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string())?;
+            let model = if payload.model.trim().is_empty() {
+                "gemini-2.0-flash"
+            } else {
+                payload.model.trim()
+            };
+            let contents: Vec<Value> = payload
+                .messages
+                .into_iter()
+                .map(|m| {
+                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    json!({ "role": role, "parts": [{ "text": m.content }] })
+                })
+                .collect();
+            let body = json!({
+                "system_instruction": { "parts": [{ "text": system }] },
+                "contents": contents
+            });
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            );
+            let resp = client
+                .post(url)
+                .header("x-goog-api-key", key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach Gemini API: {e}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("Gemini returned {status}: {}", text.chars().take(180).collect::<String>()));
+            }
+            let data: Value = resp.json().await.map_err(|e| format!("Invalid Gemini response: {e}"))?;
+            let reply = data
+                .pointer("/candidates/0/content/parts/0/text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Gemini did not return text.".to_string())?;
+            Ok(AiChatResponse {
+                reply: reply.to_string(),
+                provider: payload.provider,
+                model: model.to_string(),
+            })
+        }
+        "groq" | "openrouter" => {
+            let key = payload
+                .api_key
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| format!("Add your free {} API key in AI & Cost settings.", payload.provider))?;
+            let endpoint = if payload.provider == "groq" {
+                "https://api.groq.com/openai/v1/chat/completions"
+            } else {
+                "https://openrouter.ai/api/v1/chat/completions"
+            };
+            let mut msgs = vec![json!({ "role": "system", "content": system })];
+            for m in payload.messages {
+                msgs.push(json!({ "role": m.role, "content": m.content }));
+            }
+            let body = json!({
+                "model": payload.model,
+                "messages": msgs
+            });
+            let mut req = client.post(endpoint).bearer_auth(key).json(&body);
+            if payload.provider == "openrouter" {
+                req = req
+                    .header("HTTP-Referer", "https://terminal-buddy.local")
+                    .header("X-Title", "Terminal Buddy");
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach {} API: {e}", payload.provider))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("{} returned {status}: {}", payload.provider, text.chars().take(180).collect::<String>()));
+            }
+            let data: Value = resp.json().await.map_err(|e| format!("Invalid API response: {e}"))?;
+            let reply = data
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Provider did not return a reply.".to_string())?;
+            Ok(AiChatResponse {
+                reply: reply.to_string(),
+                provider: payload.provider,
+                model: payload.model,
+            })
+        }
+        other => Err(format!("Unsupported AI provider: {other}")),
+    }
+}
+
+// Uses Tauri set_ignore_cursor_events instead of Win32 SetWindowRgn so DWM
+// transparency stays intact while empty margins pass clicks to apps behind.
+#[tauri::command(rename_all = "camelCase")]
+fn update_hit_region(
+    window: WebviewWindow,
+    menu_open: bool,
+    overlay: tauri::State<'_, OverlayInteractive>,
+) {
+    if let Ok(mut guard) = overlay.0.lock() {
+        *guard = menu_open;
+    }
+    if menu_open {
+        let _ = window.set_ignore_cursor_events(false);
+    }
+}
+
+#[tauri::command]
+fn log_event(message: String) {
+    log::info!(target: "terminal_buddy", "{}", message);
 }
 
 #[tauri::command]
 fn hide_companion(window: WebviewWindow) {
+    log::info!(target: "terminal_buddy", "window_hide");
     let _ = window.hide();
 }
 
 #[tauri::command]
-fn show_companion(window: WebviewWindow) {
-    present(&window);
+fn quit_app(app: AppHandle) {
+    log::info!(target: "terminal_buddy", "app_quit");
+    app.exit(0);
 }
 
-#[tauri::command]
-fn set_companion_size(window: WebviewWindow, width: f64, height: f64) {
-    let _ = window.set_size(LogicalSize::new(width, height));
-    keep_on_screen(&window);
+fn show_pet(app: &AppHandle) {
+    if let Some(assistant) = app.get_webview_window("assistant") {
+        let _ = assistant.hide();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+    }
 }
 
-/// Move the whole native window. This is how Hana walks across the desktop: the window
-/// itself travels, rather than the character sliding inside a fixed frame.
-#[tauri::command]
-fn move_companion(window: WebviewWindow, x: f64, y: f64) {
-    let _ = window.set_position(LogicalPosition::new(x, y));
-}
-
-/// The usable screen area (minus menu bar and Dock) in logical, top-left coordinates,
-/// so the frontend can plan a walk that stays on-screen and stands on the Dock line.
-#[tauri::command]
-fn work_area() -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let r = macos::work_area()?;
-        #[cfg(debug_assertions)]
-        {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static LOGGED: AtomicBool = AtomicBool::new(false);
-            if !LOGGED.swap(true, Ordering::Relaxed) {
-                eprintln!("hana: frontend is alive — work_area() called, {r:?}");
+fn toggle_pet_focus(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        match window.is_visible() {
+            Ok(true) => {
+                if let Ok(true) = window.is_focused() {
+                    let _ = window.hide();
+                } else {
+                    let _ = window.set_always_on_top(true);
+                    let _ = window.set_focus();
+                    let _ = app.emit("pet://focus-composer", ());
+                }
+            }
+            _ => {
+                show_pet(app);
+                let _ = app.emit("pet://focus-composer", ());
             }
         }
-        Ok(serde_json::json!({ "x": r.x, "y": r.y, "width": r.width, "height": r.height }))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("work_area is implemented for macOS only".to_string())
     }
 }
 
-/// Allow or forbid the window taking keyboard focus.
-///
-/// Called with `true` while a Settings/controls panel is open so native `<select>`
-/// popups work, and `false` the rest of the time so Hana never steals focus.
-#[tauri::command]
-fn set_window_interactive(window: WebviewWindow, interactive: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(e) = macos::set_allow_key(&window, interactive) {
-            eprintln!("hana: set_allow_key failed: {e}");
+fn register_toggle_shortcut(app: &AppHandle) -> String {
+    let primary = Shortcut::new(Some(Modifiers::ALT | Modifiers::SUPER), Code::KeyP);
+    let fallback = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
+    let handler = |app: &AppHandle, _shortcut: &Shortcut, event: tauri_plugin_global_shortcut::ShortcutEvent| {
+        if event.state() == ShortcutState::Pressed {
+            toggle_pet_focus(app);
         }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (window, interactive);
-    }
-}
-
-/// Current window position in logical coordinates.
-#[tauri::command]
-fn companion_position(window: WebviewWindow) -> Result<(f64, f64), String> {
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
-    let sf = window.scale_factor().map_err(|e| e.to_string())?;
-    Ok((pos.x as f64 / sf, pos.y as f64 / sf))
-}
-
-/// Tell the native side where the character actually is inside the window, so clicks on
-/// the transparent margins fall through to whatever app is underneath.
-#[tauri::command]
-fn set_hit_rect(app: AppHandle, x: f64, y: f64, width: f64, height: f64) {
-    if let Some(state) = app.try_state::<Interaction>() {
-        *state.hit.lock().unwrap() = Some((x, y, width, height));
-    }
-}
-
-/// While dragging, the window must keep receiving mouse events wherever the cursor goes.
-#[tauri::command]
-fn set_interactive(app: AppHandle, interactive: bool) {
-    if let Some(state) = app.try_state::<Interaction>() {
-        *state.force_interactive.lock().unwrap() = interactive;
-    }
-}
-
-fn keep_on_screen(window: &WebviewWindow) {
-    let (Ok(Some(monitor)), Ok(pos), Ok(size)) = (
-        window.current_monitor(),
-        window.outer_position(),
-        window.outer_size(),
-    ) else {
-        return;
     };
-    let area = monitor.size();
-    let origin = monitor.position();
-    let max_x = origin.x + area.width as i32 - size.width as i32;
-    let max_y = origin.y + area.height as i32 - size.height as i32;
-    let x = pos.x.clamp(origin.x, max_x.max(origin.x));
-    let y = pos.y.clamp(origin.y, max_y.max(origin.y));
-    if x != pos.x || y != pos.y {
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    if app.global_shortcut().on_shortcut(primary, handler).is_ok() {
+        log::info!(target: "terminal_buddy", "shortcut_registered Alt+Win+P");
+        return "Alt+Win+P".to_string();
     }
-}
-
-/// Mouse pass-through, the equivalent of SipBuddy's per-tick `updateMousePassthrough`:
-/// the window only accepts clicks while the cursor is actually over the character.
-#[cfg(target_os = "macos")]
-fn update_pass_through(app: &AppHandle) {
-    let Some(state) = app.try_state::<Interaction>() else {
-        return;
-    };
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    if !window.is_visible().unwrap_or(false) {
-        return;
+    if app.global_shortcut().on_shortcut(fallback, handler).is_ok() {
+        log::warn!(target: "terminal_buddy", "shortcut_fallback Alt+Shift+P");
+        return "Alt+Shift+P".to_string();
     }
-
-    // Keep the window at the status-bar level even if Tauri resets it later.
-    if macos::reassert(&window) {
-        #[cfg(debug_assertions)]
-        eprintln!("hana: re-asserted window level / collectionBehavior");
-    }
-
-    // Click routing is now a single boolean, not cursor geometry.
-    //
-    // The frontend reports an empty hit rect while Hana is parked (a 4x4 transparent
-    // window), and a non-empty one while she is on screen. Previously this recomputed
-    // the cursor position against her body every 60ms, and any slip in that maths made
-    // the whole window click-through - which is what left the Settings controls and the
-    // header buttons dead. She is only ever on screen during a reminder or when the
-    // user summons her, so accepting clicks for the whole window then is correct.
-    let want_ignore = match *state.hit.lock().unwrap() {
-        Some((_, _, w, h)) => w <= 0.0 || h <= 0.0,
-        None => true,
-    } && !*state.force_interactive.lock().unwrap();
-
-    let mut ignoring = state.ignoring.lock().unwrap();
-    if *ignoring != want_ignore {
-        *ignoring = want_ignore;
-        #[cfg(debug_assertions)]
-        {
-            let hit = *state.hit.lock().unwrap();
-            eprintln!("hana: clicks {} (hit rect {hit:?})", if want_ignore { "PASS THROUGH" } else { "ACCEPTED" });
-        }
-        let _ = window.set_ignore_cursor_events(want_ignore);
-    }
+    log::warn!(target: "terminal_buddy", "shortcut_registration_failed");
+    "Tray only".to_string()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
-        .manage(Interaction::default())
+    let mut builder = tauri::Builder::default()
+        .manage(WorkspaceRoot::default())
+        .manage(ShortcutStateLabel::default())
+        .manage(OverlayInteractive::default())
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .max_file_size(2_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepAll)
+                .build(),
+        );
+    if cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_wdio::init());
+    }
+    #[cfg(all(debug_assertions, feature = "webdriver-tests"))]
+    {
+        builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    }
+    builder
         .invoke_handler(tauri::generate_handler![
-            idle_seconds,
-            hana_log,
-            save_text,
             hide_companion,
-            show_companion,
-            set_companion_size,
-            move_companion,
-            work_area,
-            companion_position,
-            set_window_interactive,
-            set_hit_rect,
-            set_interactive
+            quit_app,
+            log_event,
+            update_hit_region,
+            open_assistant,
+            open_mini_and_pets,
+            open_assistant_with_tab,
+            open_file_manager,
+            open_task_manager,
+            close_task_manager,
+            open_windows_app,
+            close_windows_app,
+            list_running_apps,
+            read_window_text,
+            ollama_tool_chat,
+            get_system_stats,
+            start_pet_drag,
+            assistant_is_visible,
+            get_shortcut_label,
+            set_pet_state,
+            notify_pet_changed,
+            notify_settings_changed,
+            notify_sentinel_changed,
+            notify_notifications_changed,
+            show_pet_window,
+            authorize_workspace,
+            list_workspace_files,
+            read_workspace_text,
+            search_workspace,
+            move_workspace_file,
+            ollama_status,
+            ai_chat_request,
+            google_oauth::google_status,
+            google_oauth::google_connect,
+            google_oauth::google_disconnect,
+            google_oauth::google_sync_readonly
         ])
+        .on_window_event(|window, event| {
+            if window.label() == "assistant" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    show_pet(window.app_handle());
+                }
+            }
+        })
         .setup(|app| {
-            // Accessory: no Dock icon, no app-switcher entry, and the app never takes
-            // over the menu bar.
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
             let window = app
                 .get_webview_window("main")
-                .expect("main window is declared in tauri.conf.json");
+                .expect("main pet window is declared in tauri.conf.json");
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_skip_taskbar(true);
             let _ = window.set_decorations(false);
             let _ = window.set_resizable(false);
-            let _ = window.set_skip_taskbar(true);
             let _ = window.set_shadow(false);
-            let _ = window.set_always_on_top(true);
+            log::info!(target: "terminal_buddy", "app_startup");
 
-            #[cfg(target_os = "macos")]
-            match macos::promote_to_panel(&window) {
-                Ok(true) => eprintln!("hana: window promoted to non-activating NSPanel"),
-                Ok(false) => eprintln!("hana: WARNING NSPanel promotion did not take"),
-                Err(e) => eprintln!("hana: NSPanel promotion failed: {e}"),
+            // Park the floating companion above the taskbar at the lower-right of the primary display.
+            if let Ok(Some(monitor)) = window.primary_monitor() {
+                let scale = monitor.scale_factor();
+                let origin = monitor.position();
+                let size = monitor.size();
+                let x = origin.x as f64 / scale + size.width as f64 / scale - PET_WINDOW_W - 18.0;
+                let y = origin.y as f64 / scale + size.height as f64 / scale - PET_WINDOW_H - 48.0;
+                let _ = window.set_position(LogicalPosition::new(x.max(8.0), y.max(8.0)));
             }
 
-            #[cfg(target_os = "macos")]
-            match macos::make_non_activating(&window) {
-                Ok(true) => eprintln!("hana: window refuses key status (no focus stealing)"),
-                Ok(false) => eprintln!("hana: WARNING window can still become key"),
-                Err(e) => eprintln!("hana: could not make window non-activating: {e}"),
+            let active_shortcut = register_toggle_shortcut(app.handle());
+            if let Some(state) = app.try_state::<ShortcutStateLabel>() {
+                if let Ok(mut guard) = state.0.lock() {
+                    *guard = active_shortcut;
+                }
             }
 
-            present(&window);
-            build_tray(app.handle())?;
+            let show = MenuItem::with_id(app, "show", "Show mini", true, None::<&str>)?;
+            let pets = MenuItem::with_id(app, "pets", "Mini & Pets", true, None::<&str>)?;
+            let hide = MenuItem::with_id(app, "hide", "Hide mini", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &pets, &hide, &quit])?;
 
-            // Diagnostics: report what AppKit actually thinks of the window, a few times
-            // after launch, so "configured correctly" can be told apart from "visible".
-            #[cfg(all(target_os = "macos", debug_assertions))]
-            {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    for i in 0..4 {
-                        std::thread::sleep(Duration::from_secs(if i == 0 { 2 } else { 5 }));
-                        let h = handle.clone();
-                        let inner = handle.clone();
-                        let _ = h.run_on_main_thread(move || {
-                            if let Some(w) = inner.get_webview_window("main") {
-                                match macos::describe(&w) {
-                                    Ok(s) => eprintln!("hana: {s}"),
-                                    Err(e) => eprintln!("hana: describe failed: {e}"),
-                                }
-                            }
-                        });
+            let mut tray = TrayIconBuilder::with_id("terminal-buddy")
+                .tooltip("Terminal Buddy")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => show_pet(app),
+                    "pets" => {
+                        let _ = open_assistant_tab(app.clone(), Some("pets".to_string()));
+                    }
+                    "hide" => {
+                        log::info!(target: "terminal_buddy", "tray_hide");
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                    }
+                    "quit" => {
+                        log::info!(target: "terminal_buddy", "tray_quit");
+                        app.exit(0)
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_pet_focus(tray.app_handle());
                     }
                 });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
             }
+            tray.build(app)?;
 
-            // Cursor polling for click pass-through. The AppKit reads happen on the main
-            // thread; this thread only schedules them.
-            #[cfg(target_os = "macos")]
-            {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(Duration::from_millis(60));
-                    let h = handle.clone();
-                    let inner = handle.clone();
-                    if h.run_on_main_thread(move || update_pass_through(&inner)).is_err() {
-                        break; // app is shutting down
+            // Poll cursor bounds at ~15 Hz to toggle transparent-margin click-through
+            // without SetWindowRgn (which breaks Windows 11 DWM glass).
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut last_ignore: Option<bool> = None;
+                loop {
+                    std::thread::sleep(Duration::from_millis(65));
+                    let Some(win) = handle.get_webview_window("main") else { continue };
+                    if !win.is_visible().unwrap_or(false) {
+                        continue;
                     }
-                });
-            }
-
+                    let overlay_open = handle
+                        .try_state::<OverlayInteractive>()
+                        .and_then(|s| s.0.lock().ok().map(|g| *g))
+                        .unwrap_or(false);
+                    let ignore = if overlay_open {
+                        false
+                    } else if let (Ok(cursor), Ok(pos), Ok(size)) = (
+                        win.cursor_position(),
+                        win.outer_position(),
+                        win.outer_size(),
+                    ) {
+                        let w = size.width as f64;
+                        let h = size.height as f64;
+                        if w <= 0.0 || h <= 0.0 {
+                            false
+                        } else {
+                            let rx = (cursor.x - pos.x as f64) / w;
+                            let ry = (cursor.y - pos.y as f64) / h;
+                            // Interactive zone covers centered 3D pet + bottom capsule dock.
+                            !(rx >= 0.18 && rx <= 0.82 && ry >= 0.40 && ry <= 1.0)
+                        }
+                    } else {
+                        false
+                    };
+                    if last_ignore != Some(ignore) {
+                        if win.set_ignore_cursor_events(ignore).is_ok() {
+                            last_ignore = Some(ignore);
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Hana companion");
+        .expect("error while running Terminal Buddy");
 }
 
-/// Menu-bar entry. This is the guaranteed way back after "Hide", so it is built at
-/// startup and never torn down.
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show Hana", true, None::<&str>)?;
-    let hide = MenuItem::with_id(app, "hide", "Hide Hana", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Hana", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &settings, &quit])?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    let mut builder = TrayIconBuilder::with_id("hana-tray")
-        .tooltip("Hana companion")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let Some(window) = app.get_webview_window("main") else {
-                return;
-            };
-            match event.id().as_ref() {
-                "show" => {
-                    present(&window);
-                    let _ = window.emit("hana://show", ());
-                }
-                "hide" => {
-                    let _ = window.emit("hana://hide", ());
-                }
-                "settings" => {
-                    present(&window);
-                    let _ = window.emit("hana://show", ());
-                    let _ = window.emit("hana://open-settings", ());
-                }
-                "quit" => app.exit(0),
-                _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                if let Some(window) = tray.app_handle().get_webview_window("main") {
-                    // Left-click the menu-bar item to summon her; hiding is an explicit
-                    // menu action so a stray click cannot lose her.
-                    present(&window);
-                    let _ = window.emit("hana://show", ());
-                }
-            }
-        });
-
-    // The menu-bar item is the only way back after "Hide", so it must never be invisible.
-    match app.default_window_icon().cloned() {
-        Some(icon) => {
-            eprintln!("hana: tray using bundled app icon");
-            builder = builder.icon(icon).icon_as_template(true);
-        }
-        None => {
-            eprintln!("hana: no bundled icon found, tray falls back to a text title");
-            builder = builder.title("♡");
-        }
+    fn temp_workspace(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tb-test-{name}-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
     }
-    builder.build(app)?;
-    Ok(())
+
+    #[test]
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\Project\hana")),
+            r"D:\Project\hana"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\dir")),
+            r"\\server\share\dir"
+        );
+        assert_eq!(strip_verbatim_prefix(Path::new("notes/a.md")), "notes/a.md");
+    }
+
+    #[test]
+    fn validates_local_ollama_urls_only() {
+        assert_eq!(
+            validate_ollama_url(Some("http://127.0.0.1:11434/")).unwrap(),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            validate_ollama_url(Some("http://localhost:11434")).unwrap(),
+            "http://localhost:11434"
+        );
+        assert!(validate_ollama_url(Some("https://example.com")).is_err());
+        assert!(validate_ollama_url(Some("http://localhost.evil.com:11434")).is_err());
+        assert!(validate_ollama_url(Some("http://127.0.0.1.attacker.net")).is_err());
+        assert!(validate_ollama_url(Some("http://localhost@evil.com:11434")).is_err());
+        assert!(validate_ollama_url(Some("https://127.0.0.1:11434")).is_err());
+    }
+
+    #[test]
+    fn sanitizes_shell_and_wildcard_characters() {
+        assert_eq!(sanitize_query("Chrome; calc.exe $(whoami) *", 60), "Chrome calc.exe whoami");
+        assert_eq!(sanitize_query("'*?`|\n\r", 60), "");
+        assert_eq!(sanitize_query("Visual Studio Code", 60), "Visual Studio Code");
+    }
+
+    #[test]
+    fn protects_critical_windows_and_app_processes() {
+        assert!(is_protected_process("explorer"));
+        assert!(is_protected_process("lsass"));
+        assert!(is_protected_process("csrss"));
+        assert!(is_protected_process("msedgewebview2"));
+        assert!(is_protected_process("ollama"));
+        assert!(is_protected_process("terminal-buddy"));
+        assert!(!is_protected_process("notepad"));
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_absolute_paths() {
+        let root = temp_workspace("safe");
+        std::fs::write(root.join("ok.txt"), "hello").unwrap();
+        assert!(safe_workspace_path(&root, "ok.txt").is_ok());
+        assert!(safe_workspace_path(&root, "../outside.txt").is_err());
+        assert!(safe_workspace_path(&root, "").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn move_checks_resolved_destination_and_rejects_dot_names() {
+        let root = temp_workspace("move");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        std::fs::write(root.join("sub/b.txt"), "two").unwrap();
+        assert!(move_workspace_file_inner(&root, "a.txt", "sub/b.txt").is_err());
+        assert!(move_workspace_file_inner(&root, "a.txt", "sub/.").is_err());
+        assert!(move_workspace_file_inner(&root, "a.txt", "sub/..").is_err());
+        assert!(move_workspace_file_inner(&root, "a.txt", "sub/c.txt").is_ok());
+        assert!(root.join("sub/c.txt").exists());
+        assert!(!root.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

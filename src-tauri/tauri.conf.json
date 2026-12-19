@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hana Anime Companion",
+  "productName": "Terminal Buddy",
   "version": "0.2.0",
-  "identifier": "dev.stark.animecompanion",
+  "identifier": "dev.hana.terminalbuddy",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -10,13 +10,14 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
-        "title": "Hana Companion",
-        "width": 260,
-        "height": 320,
-        "resizable": true,
+        "title": "Terminal Buddy",
+        "width": 360,
+        "height": 520,
+        "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
@@ -25,25 +26,40 @@
         "shadow": false,
         "focus": false,
         "center": false
+      },
+      {
+        "label": "assistant",
+        "title": "Terminal Buddy · Workspace",
+        "width": 1020,
+        "height": 740,
+        "minWidth": 760,
+        "minHeight": 560,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "center": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob: https://*.google-analytics.com; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420 ws://localhost:1420 https://*.firebaseio.com https://*.googleapis.com https://*.google-analytics.com https://*.firebasestorage.app"
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**/*.glb"]
+      },
+      "csp": "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; connect-src 'self' asset: http://asset.localhost ipc: http://ipc.localhost ws://127.0.0.1:1420 ws://localhost:1420"
     }
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "dmg"
-    ],
+    "targets": ["nsis"],
     "category": "Utility",
-    "shortDescription": "A floating anime desktop companion",
-    "longDescription": "A small companion that floats above your apps and reminds you to hydrate and rest your eyes.",
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns"
-    ]
+    "shortDescription": "A local-first desktop assistant with 3D creature companions",
+    "longDescription": "A MetaMuse-style floating desktop companion with local files, notes, checklists, Ollama and optional free-tier BYOK AI providers.",
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {"installMode": "currentUser"}
+    }
   }
 }

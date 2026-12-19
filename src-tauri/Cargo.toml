@@ -1,22 +1,35 @@
 [package]
-name = "stark-anime-companion"
+name = "terminal-buddy"
 version = "0.2.0"
-description = "A floating anime desktop companion for macOS"
+description = "A floating Windows desktop pet and local-first assistant"
 authors = ["you"]
 edition = "2021"
+
 [lib]
-name = "stark_anime_companion_lib"
+name = "terminal_buddy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-notification = "2"
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-store = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-log = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "query"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+url = "2"
+keyring = { version = "3", features = ["windows-native"] }
+tauri-plugin-wdio = "1"
+tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 
-# macOS-native window configuration (see src/macos.rs). objc2 is already in the
-# dependency tree via tauri/tao/wry, so this pins the same major version.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-core-foundation = "0.3"
+[features]
+webdriver-tests = ["dep:tauri-plugin-wdio-webdriver"]

@@ -1,2 +1,4 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-fn main() { stark_anime_companion_lib::run(); }
+fn main() {
+    terminal_buddy_lib::run();
+}
