@@ -161,7 +161,9 @@ impl ByokStore for KeyringByokStore {
             .map_err(|_| "Credential Manager is unavailable".to_string())?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("Could not remove credential from Windows Credential Manager".to_string()),
+            Err(_) => {
+                Err("Could not remove credential from Windows Credential Manager".to_string())
+            }
         }
     }
 }
@@ -182,7 +184,11 @@ fn redact_secret(text: &str, secret: &str) -> String {
     text.replace(secret, "[REDACTED]")
 }
 
-fn store_byok_key_with<S: ByokStore>(store: &S, provider: &str, api_key: &str) -> Result<(), String> {
+fn store_byok_key_with<S: ByokStore>(
+    store: &S,
+    provider: &str,
+    api_key: &str,
+) -> Result<(), String> {
     let id = validate_byok_provider(provider)?;
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
@@ -292,11 +298,16 @@ fn has_byok_keys() -> Result<std::collections::HashMap<String, ByokKeyStatusEntr
     Ok(status)
 }
 
-fn remove_legacy_byok_key_from_prefs(raw: &mut serde_json::Map<String, serde_json::Value>, provider: &str) -> Option<String> {
+fn remove_legacy_byok_key_from_prefs(
+    raw: &mut serde_json::Map<String, serde_json::Value>,
+    provider: &str,
+) -> Option<String> {
     let Some(mut byok) = raw.get("byokKeys").and_then(|v| v.as_object().cloned()) else {
         return None;
     };
-    let removed = byok.remove(provider).and_then(|v| v.as_str().map(|s| s.to_string()));
+    let removed = byok
+        .remove(provider)
+        .and_then(|v| v.as_str().map(|s| s.to_string()));
     if removed.is_some() {
         if byok.is_empty() {
             raw.remove("byokKeys");
@@ -307,7 +318,11 @@ fn remove_legacy_byok_key_from_prefs(raw: &mut serde_json::Map<String, serde_jso
     removed
 }
 
-fn restore_legacy_byok_key_to_prefs(raw: &mut serde_json::Map<String, serde_json::Value>, provider: &str, value: String) {
+fn restore_legacy_byok_key_to_prefs(
+    raw: &mut serde_json::Map<String, serde_json::Value>,
+    provider: &str,
+    value: String,
+) {
     let mut byok = raw
         .get("byokKeys")
         .and_then(|v| v.as_object().cloned())
@@ -331,7 +346,9 @@ fn clear_byok_key_with<P: PreferencesStore, S: ByokStore>(
         prefs.set_preferences(raw);
         if let Err(err) = prefs.save() {
             prefs.set_preferences(original.clone());
-            return Err(format!("Could not persist settings while clearing pending legacy key: {err}"));
+            return Err(format!(
+                "Could not persist settings while clearing pending legacy key: {err}"
+            ));
         }
     }
 
@@ -373,9 +390,9 @@ fn dismiss_legacy_byok_key(app: AppHandle, provider: String) -> Result<(), Strin
         .unwrap_or_default();
     if remove_legacy_byok_key_from_prefs(&mut raw, id).is_some() {
         store.set("preferences", serde_json::Value::Object(raw));
-        store
-            .save()
-            .map_err(|_| "Could not persist settings while removing pending legacy key.".to_string())?;
+        store.save().map_err(|_| {
+            "Could not persist settings while removing pending legacy key.".to_string()
+        })?;
     }
     Ok(())
 }
@@ -403,8 +420,7 @@ fn validate_ollama_url(raw: Option<&str>) -> Result<String, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("http://127.0.0.1:11434");
-    let parsed = url::Url::parse(candidate)
-        .map_err(|_| "Invalid Ollama URL format".to_string())?;
+    let parsed = url::Url::parse(candidate).map_err(|_| "Invalid Ollama URL format".to_string())?;
     if parsed.scheme() != "http" {
         return Err("Ollama URL must use http:// on localhost or 127.0.0.1".into());
     }
@@ -558,11 +574,35 @@ fn close_task_manager() -> Result<(), String> {
 fn is_protected_process(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "system" | "idle" | "smss" | "csrss" | "wininit" | "services" | "lsass" | "lsaiso"
-            | "winlogon" | "dwm" | "svchost" | "explorer" | "sihost" | "fontdrvhost"
-            | "audiodg" | "conhost" | "ctfmon" | "dllhost" | "runtimebroker" | "searchhost"
-            | "shellexperiencehost" | "startmenuexperiencehost" | "taskhostw" | "textinputhost"
-            | "wudfhost" | "msedgewebview2" | "ollama" | "terminal-buddy" | "terminal_buddy"
+        "system"
+            | "idle"
+            | "smss"
+            | "csrss"
+            | "wininit"
+            | "services"
+            | "lsass"
+            | "lsaiso"
+            | "winlogon"
+            | "dwm"
+            | "svchost"
+            | "explorer"
+            | "sihost"
+            | "fontdrvhost"
+            | "audiodg"
+            | "conhost"
+            | "ctfmon"
+            | "dllhost"
+            | "runtimebroker"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "startmenuexperiencehost"
+            | "taskhostw"
+            | "textinputhost"
+            | "wudfhost"
+            | "msedgewebview2"
+            | "ollama"
+            | "terminal-buddy"
+            | "terminal_buddy"
     )
 }
 
@@ -606,7 +646,9 @@ async fn open_windows_app(app_key: String) -> Result<String, String> {
             return Ok(format!("Opened {name}."));
         }
         if stdout.contains("NOT_FOUND") {
-            return Err(format!("Could not find an installed app matching “{query}”."));
+            return Err(format!(
+                "Could not find an installed app matching “{query}”."
+            ));
         }
         Err(format!("Could not launch “{query}”."))
     }
@@ -636,7 +678,9 @@ async fn close_windows_app(app_key: String) -> Result<String, String> {
             _ => query.clone(),
         };
         if is_protected_process(&search_term) {
-            return Err(format!("“{query}” is a protected system process and will not be closed."));
+            return Err(format!(
+                "“{query}” is a protected system process and will not be closed."
+            ));
         }
 
         let safe_q = search_term.replace('\'', "''");
@@ -659,7 +703,9 @@ async fn close_windows_app(app_key: String) -> Result<String, String> {
         if let Some(names) = stdout.strip_prefix("CLOSED:") {
             return Ok(format!("Closed {names}."));
         }
-        Err(format!("Windows blocked closing “{query}” (it may require administrator privileges)."))
+        Err(format!(
+            "Windows blocked closing “{query}” (it may require administrator privileges)."
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -760,7 +806,10 @@ async fn execute_os_tool(name: &str, args: &Value) -> String {
             Err(err) => format!("ERROR: {err}"),
         },
         "read_window_text" => {
-            let title = args.get("window_title").and_then(Value::as_str).map(str::to_string);
+            let title = args
+                .get("window_title")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             match read_window_text(title).await {
                 Ok(text) => text,
                 Err(err) => format!("ERROR: {err}"),
@@ -859,13 +908,21 @@ async fn ollama_tool_chat(payload: AiChatPayload) -> Result<AiChatResponse, Stri
             .json(&body)
             .send()
             .await
-            .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+            .map_err(|_| {
+                "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string()
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+            return Err(format!(
+                "Ollama returned {status}: {}",
+                text.chars().take(180).collect::<String>()
+            ));
         }
-        let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+        let data: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Ollama response: {e}"))?;
         let message = data.get("message").cloned().unwrap_or(Value::Null);
         let tool_calls = message
             .get("tool_calls")
@@ -931,7 +988,12 @@ async fn list_running_apps() -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Could not list running apps: {e}"))?;
         let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect())
     }
     #[cfg(not(windows))]
     {
@@ -1044,7 +1106,10 @@ fn show_pet_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn authorize_workspace(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+fn authorize_workspace(
+    path: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<String, String> {
     let root = PathBuf::from(path)
         .canonicalize()
         .map_err(|_| "That folder could not be opened".to_string())?;
@@ -1110,13 +1175,33 @@ fn is_supported_text(path: &Path) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "txt" | "md" | "markdown" | "json" | "csv" | "log" | "html" | "xml" | "yaml" | "yml"
-            | "toml" | "ini" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "py"
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "csv"
+            | "log"
+            | "html"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "rs"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "css"
+            | "py"
     )
 }
 
 #[tauri::command]
-fn read_workspace_text(path: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<String, String> {
+fn read_workspace_text(
+    path: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<String, String> {
     let root = workspace_root(&state)?;
     let file = safe_workspace_path(&root, &path)?;
     if !file.is_file() || !is_supported_text(&file) {
@@ -1129,7 +1214,10 @@ fn read_workspace_text(path: String, state: tauri::State<'_, WorkspaceRoot>) -> 
 }
 
 #[tauri::command]
-fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<Vec<WorkspaceEntry>, String> {
+fn search_workspace(
+    query: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<Vec<WorkspaceEntry>, String> {
     let root = workspace_root(&state)?;
     let term = query.trim().to_lowercase();
     if term.is_empty() {
@@ -1161,7 +1249,11 @@ fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Re
                 pending.push((path.clone(), depth + 1));
                 continue;
             }
-            let name_match = item.file_name().to_string_lossy().to_lowercase().contains(&term);
+            let name_match = item
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&term);
             let content_match = if !name_match && is_supported_text(&path) {
                 std::fs::metadata(&path)
                     .map(|m| m.len() <= 500_000)
@@ -1200,7 +1292,11 @@ fn search_workspace(query: String, state: tauri::State<'_, WorkspaceRoot>) -> Re
 }
 
 #[tauri::command]
-fn move_workspace_file(from: String, to: String, state: tauri::State<'_, WorkspaceRoot>) -> Result<(), String> {
+fn move_workspace_file(
+    from: String,
+    to: String,
+    state: tauri::State<'_, WorkspaceRoot>,
+) -> Result<(), String> {
     let root = workspace_root(&state)?;
     move_workspace_file_inner(&root, &from, &to)
 }
@@ -1293,13 +1389,22 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 .json(&body)
                 .send()
                 .await
-                .map_err(|_| "Could not reach local Ollama. Start Ollama or switch to Local Mode.".to_string())?;
+                .map_err(|_| {
+                    "Could not reach local Ollama. Start Ollama or switch to Local Mode."
+                        .to_string()
+                })?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("Ollama returned {status}: {}", text.chars().take(180).collect::<String>()));
+                return Err(format!(
+                    "Ollama returned {status}: {}",
+                    text.chars().take(180).collect::<String>()
+                ));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid Ollama response: {e}"))?;
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid Ollama response: {e}"))?;
             let reply = data
                 .pointer("/message/content")
                 .and_then(Value::as_str)
@@ -1311,8 +1416,9 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             })
         }
         "gemini" => {
-            let key = load_byok_key_with(&KeyringByokStore, "gemini")?
-                .ok_or_else(|| "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string())?;
+            let key = load_byok_key_with(&KeyringByokStore, "gemini")?.ok_or_else(|| {
+                "Add your free Gemini AI Studio API key in AI & Cost settings.".to_string()
+            })?;
             let model = if payload.model.trim().is_empty() {
                 "gemini-2.0-flash"
             } else {
@@ -1322,7 +1428,11 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 .messages
                 .into_iter()
                 .map(|m| {
-                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    let role = if m.role == "assistant" {
+                        "model"
+                    } else {
+                        "user"
+                    };
                     json!({ "role": role, "parts": [{ "text": m.content }] })
                 })
                 .collect();
@@ -1339,7 +1449,12 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("Could not reach Gemini API: {}", redact_secret(&e.to_string(), &key)))?;
+                .map_err(|e| {
+                    format!(
+                        "Could not reach Gemini API: {}",
+                        redact_secret(&e.to_string(), &key)
+                    )
+                })?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
@@ -1347,7 +1462,12 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 let safe: String = redacted.chars().take(180).collect();
                 return Err(format!("Gemini returned {status}: {safe}"));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid Gemini response: {}", redact_secret(&e.to_string(), &key)))?;
+            let data: Value = resp.json().await.map_err(|e| {
+                format!(
+                    "Invalid Gemini response: {}",
+                    redact_secret(&e.to_string(), &key)
+                )
+            })?;
             let reply = data
                 .pointer("/candidates/0/content/parts/0/text")
                 .and_then(Value::as_str)
@@ -1359,8 +1479,13 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
             })
         }
         "groq" | "openrouter" => {
-            let key = load_byok_key_with(&KeyringByokStore, &payload.provider)?
-                .ok_or_else(|| format!("Add your free {} API key in AI & Cost settings.", payload.provider))?;
+            let key =
+                load_byok_key_with(&KeyringByokStore, &payload.provider)?.ok_or_else(|| {
+                    format!(
+                        "Add your free {} API key in AI & Cost settings.",
+                        payload.provider
+                    )
+                })?;
             let endpoint = if payload.provider == "groq" {
                 "https://api.groq.com/openai/v1/chat/completions"
             } else {
@@ -1380,10 +1505,13 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                     .header("HTTP-Referer", "https://terminal-buddy.local")
                     .header("X-Title", "Terminal Buddy");
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("Could not reach {} API: {}", payload.provider, redact_secret(&e.to_string(), &key)))?;
+            let resp = req.send().await.map_err(|e| {
+                format!(
+                    "Could not reach {} API: {}",
+                    payload.provider,
+                    redact_secret(&e.to_string(), &key)
+                )
+            })?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
@@ -1391,7 +1519,12 @@ async fn ai_chat_request(payload: AiChatPayload) -> Result<AiChatResponse, Strin
                 let safe: String = redacted.chars().take(180).collect();
                 return Err(format!("{} returned {status}: {safe}", payload.provider));
             }
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid API response: {}", redact_secret(&e.to_string(), &key)))?;
+            let data: Value = resp.json().await.map_err(|e| {
+                format!(
+                    "Invalid API response: {}",
+                    redact_secret(&e.to_string(), &key)
+                )
+            })?;
             let reply = data
                 .pointer("/choices/0/message/content")
                 .and_then(Value::as_str)
@@ -1473,7 +1606,9 @@ fn toggle_pet_focus(app: &AppHandle) {
 fn register_toggle_shortcut(app: &AppHandle) -> String {
     let primary = Shortcut::new(Some(Modifiers::ALT | Modifiers::SUPER), Code::KeyP);
     let fallback = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
-    let handler = |app: &AppHandle, _shortcut: &Shortcut, event: tauri_plugin_global_shortcut::ShortcutEvent| {
+    let handler = |app: &AppHandle,
+                   _shortcut: &Shortcut,
+                   event: tauri_plugin_global_shortcut::ShortcutEvent| {
         if event.state() == ShortcutState::Pressed {
             toggle_pet_focus(app);
         }
@@ -1646,7 +1781,9 @@ pub fn run() {
                 let mut last_ignore: Option<bool> = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(65));
-                    let Some(win) = handle.get_webview_window("main") else { continue };
+                    let Some(win) = handle.get_webview_window("main") else {
+                        continue;
+                    };
                     if !win.is_visible().unwrap_or(false) {
                         continue;
                     }
@@ -1734,9 +1871,15 @@ mod tests {
 
     #[test]
     fn sanitizes_shell_and_wildcard_characters() {
-        assert_eq!(sanitize_query("Chrome; calc.exe $(whoami) *", 60), "Chrome calc.exe whoami");
+        assert_eq!(
+            sanitize_query("Chrome; calc.exe $(whoami) *", 60),
+            "Chrome calc.exe whoami"
+        );
         assert_eq!(sanitize_query("'*?`|\n\r", 60), "");
-        assert_eq!(sanitize_query("Visual Studio Code", 60), "Visual Studio Code");
+        assert_eq!(
+            sanitize_query("Visual Studio Code", 60),
+            "Visual Studio Code"
+        );
     }
 
     #[test]
@@ -1810,7 +1953,10 @@ mod tests {
             if self.fail_set.as_deref() == Some(provider) {
                 return Err("mock write error".into());
             }
-            self.entries.lock().unwrap().insert(provider.to_string(), secret.to_string());
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(provider.to_string(), secret.to_string());
             Ok(())
         }
         fn delete(&self, provider: &str) -> Result<(), String> {
@@ -1823,7 +1969,10 @@ mod tests {
         }
     }
 
-    fn legacy_value(raw: &serde_json::Map<String, serde_json::Value>, provider: &str) -> Option<String> {
+    fn legacy_value(
+        raw: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Option<String> {
         raw.get("byokKeys")
             .and_then(|v| v.as_object())
             .and_then(|m| m.get(provider))
@@ -1842,7 +1991,10 @@ mod tests {
         fn with_legacy(entries: &[(&str, &str)]) -> Self {
             let mut byok = serde_json::Map::new();
             for (provider, value) in entries {
-                byok.insert(provider.to_string(), serde_json::Value::String(value.to_string()));
+                byok.insert(
+                    provider.to_string(),
+                    serde_json::Value::String(value.to_string()),
+                );
             }
             let mut data = serde_json::Map::new();
             data.insert("byokKeys".to_string(), serde_json::Value::Object(byok));
@@ -1893,7 +2045,8 @@ mod tests {
 
     #[test]
     fn byok_clear_success_removes_only_target_and_persists_once() {
-        let prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
+        let prefs =
+            MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
         let keyring = MockByokStore::new();
         keyring.set("gemini", "stored-gem").unwrap();
 
@@ -1901,7 +2054,10 @@ mod tests {
         assert_eq!(prefs.legacy("gemini"), None);
         assert_eq!(prefs.legacy("groq").as_deref(), Some("legacy-groq"));
         assert_eq!(prefs.persisted_legacy("gemini"), None);
-        assert_eq!(prefs.persisted_legacy("groq").as_deref(), Some("legacy-groq"));
+        assert_eq!(
+            prefs.persisted_legacy("groq").as_deref(),
+            Some("legacy-groq")
+        );
         assert_eq!(keyring.get("gemini").unwrap(), None);
         assert_eq!(prefs.save_count(), 1);
         assert_eq!(keyring.delete_count(), 1);
@@ -1916,16 +2072,23 @@ mod tests {
 
         let err = clear_byok_key_with(&prefs, &keyring, "gemini").unwrap_err();
         assert!(err.contains("persist settings"), "{err}");
-        assert_eq!(keyring.get("gemini").unwrap().as_deref(), Some("stored-gem"));
+        assert_eq!(
+            keyring.get("gemini").unwrap().as_deref(),
+            Some("stored-gem")
+        );
         assert_eq!(keyring.delete_count(), 0);
         assert_eq!(prefs.legacy("gemini").as_deref(), Some("legacy-gem"));
-        assert_eq!(prefs.persisted_legacy("gemini").as_deref(), Some("legacy-gem"));
+        assert_eq!(
+            prefs.persisted_legacy("gemini").as_deref(),
+            Some("legacy-gem")
+        );
         assert_eq!(prefs.save_count(), 1);
     }
 
     #[test]
     fn byok_clear_restores_legacy_when_credential_deletion_fails() {
-        let prefs = MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
+        let prefs =
+            MockPreferencesStore::with_legacy(&[("gemini", "legacy-gem"), ("groq", "legacy-groq")]);
         let mut keyring = MockByokStore::new();
         keyring.set("gemini", "stored-gem").unwrap();
         keyring.fail_delete = Some("gemini".to_string());
@@ -1934,9 +2097,18 @@ mod tests {
         assert!(err.contains("delete error"), "{err}");
         assert_eq!(prefs.legacy("gemini").as_deref(), Some("legacy-gem"));
         assert_eq!(prefs.legacy("groq").as_deref(), Some("legacy-groq"));
-        assert_eq!(prefs.persisted_legacy("gemini").as_deref(), Some("legacy-gem"));
-        assert_eq!(prefs.persisted_legacy("groq").as_deref(), Some("legacy-groq"));
-        assert_eq!(keyring.get("gemini").unwrap().as_deref(), Some("stored-gem"));
+        assert_eq!(
+            prefs.persisted_legacy("gemini").as_deref(),
+            Some("legacy-gem")
+        );
+        assert_eq!(
+            prefs.persisted_legacy("groq").as_deref(),
+            Some("legacy-groq")
+        );
+        assert_eq!(
+            keyring.get("gemini").unwrap().as_deref(),
+            Some("stored-gem")
+        );
         assert_eq!(prefs.save_count(), 2);
     }
 
@@ -1964,14 +2136,17 @@ mod tests {
     fn byok_settings_store_filename_matches_frontend_e2e_switch() {
         assert_eq!(settings_store_file_for(false, None), "settings.json");
         assert_eq!(settings_store_file_for(false, Some("0")), "settings.json");
-        assert_eq!(settings_store_file_for(false, Some("1")), "settings.e2e.json");
+        assert_eq!(
+            settings_store_file_for(false, Some("1")),
+            "settings.e2e.json"
+        );
         assert_eq!(settings_store_file_for(true, None), "settings.e2e.json");
 
         // Frontend STORE_FILE in src/settings.ts is selected by VITE_E2E === "1".
         // Verify the resolver actually used by every app.store(...) call under the
         // current build/runtime configuration, not just the helper's isolated values.
-        let frontend_e2e = option_env!("VITE_E2E") == Some("1")
-            || std::env::var("VITE_E2E").as_deref() == Ok("1");
+        let frontend_e2e =
+            option_env!("VITE_E2E") == Some("1") || std::env::var("VITE_E2E").as_deref() == Ok("1");
         let expected = if cfg!(feature = "webdriver-tests") || frontend_e2e {
             "settings.e2e.json"
         } else {
@@ -1997,7 +2172,10 @@ mod tests {
         assert!(validate_byok_provider("ollama").is_err());
         assert!(store_byok_key_with(&store, "gemini", "   ").is_err());
         assert!(store_byok_key_with(&store, "gemini", "test-secret-1").is_ok());
-        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("test-secret-1"));
+        assert_eq!(
+            load_byok_key_with(&store, "gemini").unwrap().as_deref(),
+            Some("test-secret-1")
+        );
         assert!(delete_byok_key_with(&store, "gemini").is_ok());
         assert_eq!(load_byok_key_with(&store, "gemini").unwrap(), None);
     }
@@ -2006,12 +2184,18 @@ mod tests {
     fn byok_save_then_clear_does_not_restore_legacy_on_restart() {
         let store = MockByokStore::new();
         store_byok_key_with(&store, "gemini", "saved-cred").unwrap();
-        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("saved-cred"));
+        assert_eq!(
+            load_byok_key_with(&store, "gemini").unwrap().as_deref(),
+            Some("saved-cred")
+        );
         assert!(delete_byok_key_with(&store, "gemini").is_ok());
         assert_eq!(load_byok_key_with(&store, "gemini").unwrap(), None);
 
         // Simulate a restart migration with no legacy copy left: the cleared key stays cleared.
-        let mut prefs = serde_json::json!({ "byokKeys": {} }).as_object_mut().unwrap().clone();
+        let mut prefs = serde_json::json!({ "byokKeys": {} })
+            .as_object_mut()
+            .unwrap()
+            .clone();
         assert!(remove_legacy_byok_key_from_prefs(&mut prefs, "gemini").is_none());
         let res = migrate_byok_keys_with(&store, std::collections::HashMap::new());
         assert!(res.migrated.is_empty());
@@ -2048,7 +2232,10 @@ mod tests {
         store.set("gemini", "cred").unwrap();
         store.fail_delete = Some("gemini".to_string());
         assert!(delete_byok_key_with(&store, "gemini").is_err());
-        assert_eq!(load_byok_key_with(&store, "gemini").unwrap().as_deref(), Some("cred"));
+        assert_eq!(
+            load_byok_key_with(&store, "gemini").unwrap().as_deref(),
+            Some("cred")
+        );
     }
 
     #[test]
@@ -2065,7 +2252,10 @@ mod tests {
         assert_eq!(res.conflicts, vec!["gemini"]);
         assert!(res.failed.is_empty());
         // Existing credential is never overwritten.
-        assert_eq!(store.get("gemini").unwrap().as_deref(), Some("existing-cred"));
+        assert_eq!(
+            store.get("gemini").unwrap().as_deref(),
+            Some("existing-cred")
+        );
     }
 
     #[test]
@@ -2091,9 +2281,15 @@ mod tests {
         store.fail_set = Some("openrouter".to_string());
 
         let mut incoming = std::collections::HashMap::new();
-        incoming.insert("gemini".to_string(), "legacy-should-not-overwrite".to_string());
+        incoming.insert(
+            "gemini".to_string(),
+            "legacy-should-not-overwrite".to_string(),
+        );
         incoming.insert("groq".to_string(), "legacy-groq-key".to_string());
-        incoming.insert("openrouter".to_string(), "legacy-openrouter-key".to_string());
+        incoming.insert(
+            "openrouter".to_string(),
+            "legacy-openrouter-key".to_string(),
+        );
 
         let res = migrate_byok_keys_with(&store, incoming);
         // gemini differs from the stored credential => explicit conflict, never overwrite.
@@ -2102,8 +2298,14 @@ mod tests {
         assert_eq!(res.failed, vec!["openrouter"]);
         assert!(res.skipped_existing.is_empty());
         // Existing credential is never overwritten.
-        assert_eq!(store.get("gemini").unwrap().as_deref(), Some("existing-cred"));
-        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+        assert_eq!(
+            store.get("gemini").unwrap().as_deref(),
+            Some("existing-cred")
+        );
+        assert_eq!(
+            store.get("groq").unwrap().as_deref(),
+            Some("legacy-groq-key")
+        );
         assert_eq!(store.get("openrouter").unwrap(), None);
 
         // Repeated migration of same legacy for groq (already stored same? no, different) reports conflict, not overwrite.
@@ -2113,7 +2315,10 @@ mod tests {
         assert_eq!(res2.conflicts, vec!["groq"]);
         assert!(res2.migrated.is_empty());
         assert!(res2.skipped_existing.is_empty());
-        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+        assert_eq!(
+            store.get("groq").unwrap().as_deref(),
+            Some("legacy-groq-key")
+        );
     }
 
     #[test]
@@ -2134,7 +2339,10 @@ mod tests {
         let res2 = migrate_byok_keys_with(&store, incoming);
         assert_eq!(res2.migrated, vec!["groq"]);
         assert!(res2.failed.is_empty());
-        assert_eq!(store.get("groq").unwrap().as_deref(), Some("legacy-groq-key"));
+        assert_eq!(
+            store.get("groq").unwrap().as_deref(),
+            Some("legacy-groq-key")
+        );
     }
 
     #[test]
@@ -2152,7 +2360,10 @@ mod tests {
     #[test]
     fn redacts_secret_from_error_messages() {
         assert_eq!(
-            redact_secret("Upstream rejected key=super-secret-value!", "super-secret-value"),
+            redact_secret(
+                "Upstream rejected key=super-secret-value!",
+                "super-secret-value"
+            ),
             "Upstream rejected key=[REDACTED]!"
         );
     }
