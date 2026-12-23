@@ -115,7 +115,13 @@ fn open_system_browser(url: &str) -> Result<(), String> {
     {
         let escaped = url.replace('\'', "''");
         std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Start-Process '{escaped}'")])
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &format!("Start-Process '{escaped}'"),
+            ])
             .spawn()
             .map_err(|e| format!("Could not open browser: {e}"))?;
         return Ok(());
@@ -137,7 +143,9 @@ fn wait_for_oauth_callback(listener: TcpListener, expected_state: &str) -> Resul
             Ok((s, _)) => break s,
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() >= deadline {
-                    return Err("Google sign-in timed out after 3 minutes. Please try again.".into());
+                    return Err(
+                        "Google sign-in timed out after 3 minutes. Please try again.".into(),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(120));
             }
@@ -214,14 +222,22 @@ async fn ensure_fresh_access_token(client: &reqwest::Client) -> Result<String, S
         .map_err(|e| format!("Token refresh failed: {e}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("Google token refresh failed (HTTP {status}). Reconnect in AI & Cost."));
+        return Err(format!(
+            "Google token refresh failed (HTTP {status}). Reconnect in AI & Cost."
+        ));
     }
-    let data: Value = resp.json().await.map_err(|e| format!("Invalid token JSON: {e}"))?;
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid token JSON: {e}"))?;
     let new_access = data
         .get("access_token")
         .and_then(Value::as_str)
         .ok_or_else(|| "Missing access_token in refresh response.".to_string())?;
-    let expires_in = data.get("expires_in").and_then(Value::as_u64).unwrap_or(3600);
+    let expires_in = data
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(3600);
     token.access_token = new_access.to_string();
     token.expires_at = now_secs() + expires_in;
     save_token(&token)?;
@@ -279,8 +295,8 @@ pub async fn google_connect(
     let challenge = pkce_challenge(&verifier);
     let state = random_urlsafe(16)?;
 
-    let mut auth_url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
-        .map_err(|e| e.to_string())?;
+    let mut auth_url =
+        Url::parse("https://accounts.google.com/o/oauth2/v2/auth").map_err(|e| e.to_string())?;
     auth_url
         .query_pairs_mut()
         .append_pair("client_id", &cid)
@@ -344,8 +360,13 @@ pub async fn google_connect(
     let refresh_token = data
         .get("refresh_token")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Google response missing refresh_token. Try disconnecting & re-approving.".to_string())?;
-    let expires_in = data.get("expires_in").and_then(Value::as_u64).unwrap_or(3600);
+        .ok_or_else(|| {
+            "Google response missing refresh_token. Try disconnecting & re-approving.".to_string()
+        })?;
+    let expires_in = data
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(3600);
 
     save_token(&StoredToken {
         client_id: cid.clone(),
@@ -414,7 +435,9 @@ pub async fn google_sync_readonly() -> Result<GoogleSyncResult, String> {
         let body: Value = list_resp.json().await.unwrap_or(Value::Null);
         if let Some(items) = body.get("messages").and_then(Value::as_array) {
             for item in items.iter().take(5) {
-                let Some(id) = item.get("id").and_then(Value::as_str) else { continue };
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
                 let msg_resp = client
                     .get(format!(
                         "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
@@ -474,7 +497,11 @@ pub async fn google_sync_readonly() -> Result<GoogleSyncResult, String> {
         let body: Value = cal_resp.json().await.unwrap_or(Value::Null);
         if let Some(items) = body.get("items").and_then(Value::as_array) {
             for item in items {
-                let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let title = item
                     .get("summary")
                     .and_then(Value::as_str)
