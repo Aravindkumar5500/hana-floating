@@ -1,10 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the floating companion and assistant windows",
+  "description": "Least-privilege permissions for the floating companion window",
   "windows": [
-    "main",
-    "assistant"
+    "main"
   ],
   "permissions": [
     "core:default",
@@ -17,7 +16,6 @@
     "core:window:allow-hide",
     "store:default",
     "autostart:default",
-    "dialog:allow-open",
     "global-shortcut:default",
     "wdio:default"
   ]

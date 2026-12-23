@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { executeGuardedTool } from "./executionSafety";
 import {
   pushNotification,
   readMeetings,
@@ -73,7 +74,8 @@ export async function syncGoogleIntoPetAlerts(): Promise<{ newEmails: number; ne
   if (!("__TAURI_INTERNALS__" in window)) {
     return { newEmails: 0, newEvents: 0 };
   }
-  const result = await invoke<GoogleSyncResult>("google_sync_readonly");
+  const raw = await executeGuardedTool("google_sync_readonly", {});
+  const result = JSON.parse(raw) as GoogleSyncResult;
   const seen = loadSeenMailIds();
   const existingNotifs = await readNotifications();
   const existingMeetings = await readMeetings();

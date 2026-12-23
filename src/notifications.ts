@@ -4,6 +4,7 @@ export type NotificationKind = "mail" | "meeting" | "plan" | "task" | "message" 
 
 export type PetNotification = {
   id: string;
+  reminderId?: string;
   kind: NotificationKind;
   title: string;
   body: string;

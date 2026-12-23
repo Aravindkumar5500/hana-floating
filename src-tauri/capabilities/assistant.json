@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "assistant",
+  "description": "Least-privilege permissions for the Assistant Workspace window",
+  "windows": [
+    "assistant"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-focus",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "store:default",
+    "dialog:allow-open",
+    "wdio:default"
+  ]
+}

@@ -249,16 +249,46 @@ pub fn google_status() -> GoogleStatus {
     }
 }
 
-#[tauri::command]
-pub fn google_disconnect() -> Result<(), String> {
+pub async fn google_disconnect_inner() -> Result<(), String> {
+    if let Ok(Some(token)) = load_token() {
+        let revoke_target = if !token.refresh_token.trim().is_empty() {
+            token.refresh_token.clone()
+        } else {
+            token.access_token.clone()
+        };
+        if !revoke_target.trim().is_empty() {
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+            {
+                let _ = client
+                    .post("https://oauth2.googleapis.com/revoke")
+                    .form(&[("token", revoke_target.as_str())])
+                    .send()
+                    .await;
+            }
+        }
+    }
     delete_token()
 }
 
 #[tauri::command]
+pub async fn google_disconnect(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "assistant" {
+        return Err("Google disconnect is only permitted from the Assistant Workspace window.".into());
+    }
+    google_disconnect_inner().await
+}
+
+#[tauri::command]
 pub async fn google_connect(
+    window: tauri::WebviewWindow,
     client_id: String,
     client_secret: Option<String>,
 ) -> Result<GoogleStatus, String> {
+    if window.label() != "assistant" {
+        return Err("Google connect is only permitted from the Assistant Workspace window.".into());
+    }
     let cid = client_id.trim().to_string();
     if cid.is_empty() {
         return Err("Paste your free Google Cloud Desktop OAuth Client ID first.".into());
@@ -328,10 +358,11 @@ pub async fn google_connect(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Google token exchange returned {status}: {}",
-            text.chars().take(180).collect::<String>()
-        ));
+        let mut safe: String = text.chars().take(180).collect();
+        if let Some(secret) = csecret.as_deref() {
+            safe = redact_google_secret(&safe, secret);
+        }
+        return Err(format!("Google token exchange returned {status}: {safe}"));
     }
     let data: Value = resp
         .json()
@@ -379,15 +410,25 @@ fn header_value(payload: &Value, name: &str) -> String {
         .to_string()
 }
 
+fn redact_google_secret(text: &str, secret: &str) -> String {
+    if secret.trim().is_empty() {
+        return text.to_string();
+    }
+    text.replace(secret, "[REDACTED]")
+}
+
 fn parse_event_datetime(raw: &str) -> Option<(String, String)> {
     // Handles RFC3339 timestamps like "2026-12-19T14:30:00+05:30" or all-day "2026-12-19".
-    if raw.len() >= 16 && raw.contains('T') {
-        let date_iso = raw[..10].to_string();
-        let time_hhmm = raw[11..16].to_string();
+    if !raw.is_ascii() {
+        return None;
+    }
+    if raw.len() >= 16 && raw.as_bytes().get(10) == Some(&b'T') {
+        let date_iso = raw.get(..10)?.to_string();
+        let time_hhmm = raw.get(11..16)?.to_string();
         return Some((date_iso, time_hhmm));
     }
     if raw.len() == 10 {
-        return Some((raw.to_string(), "09:00".to_string()));
+        return raw.get(..10).map(|d| (d.to_string(), "09:00".to_string()));
     }
     None
 }
@@ -410,39 +451,43 @@ pub async fn google_sync_readonly() -> Result<GoogleSyncResult, String> {
         .await
         .map_err(|e| format!("Gmail list failed: {e}"))?;
 
-    if list_resp.status().is_success() {
-        let body: Value = list_resp.json().await.unwrap_or(Value::Null);
-        if let Some(items) = body.get("messages").and_then(Value::as_array) {
-            for item in items.iter().take(5) {
-                let Some(id) = item.get("id").and_then(Value::as_str) else { continue };
-                let msg_resp = client
-                    .get(format!(
-                        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
-                    ))
-                    .query(&[
-                        ("format", "metadata"),
-                        ("metadataHeaders", "From"),
-                        ("metadataHeaders", "Subject"),
-                        ("metadataHeaders", "Date"),
-                    ])
-                    .bearer_auth(&access_token)
-                    .send()
-                    .await;
-                if let Ok(resp) = msg_resp {
-                    if resp.status().is_success() {
-                        if let Ok(data) = resp.json::<Value>().await {
-                            emails.push(GoogleEmailSummary {
-                                id: id.to_string(),
-                                from: header_value(&data, "From"),
-                                subject: header_value(&data, "Subject"),
-                                date: header_value(&data, "Date"),
-                                snippet: data
-                                    .get("snippet")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            });
-                        }
+    if !list_resp.status().is_success() {
+        return Err(format!(
+            "Gmail sync failed (HTTP {}). Reconnect Google in AI & Cost if needed.",
+            list_resp.status()
+        ));
+    }
+    let body: Value = list_resp.json().await.unwrap_or(Value::Null);
+    if let Some(items) = body.get("messages").and_then(Value::as_array) {
+        for item in items.iter().take(5) {
+            let Some(id) = item.get("id").and_then(Value::as_str) else { continue };
+            let msg_resp = client
+                .get(format!(
+                    "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
+                ))
+                .query(&[
+                    ("format", "metadata"),
+                    ("metadataHeaders", "From"),
+                    ("metadataHeaders", "Subject"),
+                    ("metadataHeaders", "Date"),
+                ])
+                .bearer_auth(&access_token)
+                .send()
+                .await;
+            if let Ok(resp) = msg_resp {
+                if resp.status().is_success() {
+                    if let Ok(data) = resp.json::<Value>().await {
+                        emails.push(GoogleEmailSummary {
+                            id: id.to_string(),
+                            from: header_value(&data, "From"),
+                            subject: header_value(&data, "Subject"),
+                            date: header_value(&data, "Date"),
+                            snippet: data
+                                .get("snippet")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        });
                     }
                 }
             }
@@ -470,29 +515,33 @@ pub async fn google_sync_readonly() -> Result<GoogleSyncResult, String> {
         .await
         .map_err(|e| format!("Calendar list failed: {e}"))?;
 
-    if cal_resp.status().is_success() {
-        let body: Value = cal_resp.json().await.unwrap_or(Value::Null);
-        if let Some(items) = body.get("items").and_then(Value::as_array) {
-            for item in items {
-                let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let title = item
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Calendar Event")
-                    .to_string();
-                let raw_start = item
-                    .pointer("/start/dateTime")
-                    .or_else(|| item.pointer("/start/date"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Some((date_iso, time_hhmm)) = parse_event_datetime(raw_start) {
-                    events.push(GoogleCalendarEvent {
-                        id,
-                        title,
-                        time_hhmm,
-                        date_iso,
-                    });
-                }
+    if !cal_resp.status().is_success() {
+        return Err(format!(
+            "Calendar sync failed (HTTP {}). Reconnect Google in AI & Cost if needed.",
+            cal_resp.status()
+        ));
+    }
+    let body: Value = cal_resp.json().await.unwrap_or(Value::Null);
+    if let Some(items) = body.get("items").and_then(Value::as_array) {
+        for item in items {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let title = item
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("Calendar Event")
+                .to_string();
+            let raw_start = item
+                .pointer("/start/dateTime")
+                .or_else(|| item.pointer("/start/date"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some((date_iso, time_hhmm)) = parse_event_datetime(raw_start) {
+                events.push(GoogleCalendarEvent {
+                    id,
+                    title,
+                    time_hhmm,
+                    date_iso,
+                });
             }
         }
     }
@@ -549,5 +598,20 @@ mod tests {
     #[test]
     fn formats_unix_epoch_to_rfc3339() {
         assert_eq!(format_unix_rfc3339(0), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn parse_event_datetime_handles_invalid_and_utf8_safely() {
+        assert_eq!(parse_event_datetime(""), None);
+        assert_eq!(parse_event_datetime("2026-12"), None);
+        assert_eq!(parse_event_datetime("日本語T12:00:00Z"), None);
+    }
+
+    #[test]
+    fn redacts_google_secret_from_errors() {
+        assert_eq!(
+            redact_google_secret("bad secret=my-client-secret", "my-client-secret"),
+            "bad secret=[REDACTED]"
+        );
     }
 }

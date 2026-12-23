@@ -25,7 +25,7 @@ describe("assistant workspace", () => {
 
   it("switches active pet in Mini & Pets gallery and persists it", async () => {
     render(<AssistantWorkspace />);
-    fireEvent.click(screen.getByRole("button", { name: /Mini & Pets/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: /Floating Hana/ })[0]);
     const pipCard = screen.getByRole("button", { name: /Pip/i });
     fireEvent.click(pipCard);
     expect(pipCard.getAttribute("aria-pressed")).toBe("true");
@@ -37,7 +37,7 @@ describe("assistant workspace", () => {
 
   it("switches AI provider in AI & Cost tab", async () => {
     render(<AssistantWorkspace />);
-    fireEvent.click(screen.getByRole("button", { name: /AI & Cost/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Connections & AI/ }));
     fireEvent.click(screen.getByRole("button", { name: /Ollama Local/i }));
     expect(screen.getByText("Local Ollama setup")).toBeTruthy();
     await waitFor(() => {
