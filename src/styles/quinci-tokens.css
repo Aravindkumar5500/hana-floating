@@ -1,0 +1,61 @@
+:root {
+  /* quinci Light/Editorial/3D-Inspired Surface Tokens */
+  --q-bg-canvas: #F7F8FA;
+  --q-bg-sidebar: #F1F3F6;
+  --q-bg-surface: #FFFFFF;
+  --q-bg-surface-subtle: #F4F5F8;
+  --q-bg-surface-hover: #ECEFF4;
+
+  /* Typography Ink Hierarchy */
+  --q-ink-primary: #0B0F19;
+  --q-ink-secondary: #475467;
+  --q-ink-muted: #667085;
+
+  /* Hairline Borders */
+  --q-border: rgba(15, 23, 42, 0.09);
+  --q-border-strong: rgba(15, 23, 42, 0.16);
+
+  /* Unified Primary Accent (Cobalt Indigo) */
+  --q-accent: #4F46E5;
+  --q-accent-hover: #4338CA;
+  --q-accent-soft: rgba(79, 70, 229, 0.10);
+  --q-accent-ink: #FFFFFF;
+  --q-focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(79, 70, 229, 0.45);
+
+  /* Semantic Status Tokens */
+  --q-success: #059669;
+  --q-success-soft: #ECFDF5;
+  --q-warning: #D97706;
+  --q-warning-soft: #FFFBEB;
+  --q-danger: #DC2626;
+  --q-danger-soft: #FEF2F2;
+  --q-info: #0284C7;
+  --q-info-soft: #F0F9FF;
+
+  /* Multi-layer Shadows & Specular Polish */
+  --q-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --q-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --q-shadow-md: 0 8px 24px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --q-shadow-float: 0 18px 40px -8px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --q-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+  /* Radii */
+  --q-radius-sm: 8px;
+  --q-radius-md: 12px;
+  --q-radius-lg: 16px;
+  --q-radius-pill: 9999px;
+
+  /* Floating Pet Glass Surface Tokens */
+  --q-glass-bg: rgba(255, 255, 255, 0.94);
+  --q-glass-bg-strong: rgba(255, 255, 255, 0.97);
+  --q-glass-border: rgba(15, 23, 42, 0.12);
+
+  /* Local/Bundled Typography Stacks (Tauri CSP safe) */
+  --q-font-sans: "Inter Variable", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --q-font-serif: "Instrument Serif", "Georgia", "Times New Roman", serif;
+  --q-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Dynamic Pet Stage Variables */
+  --pet-scale: 1;
+  --pet-accent: #4F46E5;
+}

@@ -3,11 +3,31 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
+import {
+  AlertCircle,
+  AudioLines,
+  Bell,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  Clock,
+  Compass,
+  EyeOff,
+  LayoutGrid,
+  Mail,
+  MessageCircle,
+  MessageSquare,
+  Power,
+  Sparkles,
+  X,
+} from "lucide-react";
 import PetCanvas from "./PetCanvas";
 import MiniChatPopover from "./MiniChatPopover";
+import { useQuinciPopoverMotion } from "@/lib/motion";
 import { checkOllamaStatus, buildDynamicTouchFallback, generateDynamicTouchGreeting } from "./aiClient";
 import { getGoogleStatus, syncGoogleIntoPetAlerts } from "./googleConnector";
-import { readMuseGoals, readMuseReminders } from "./museAgent";
+import { listGoals, subscribeAgentGoals } from "./agentClient";
+import { readMuseReminders } from "./museAgent";
 import {
   checkDueMeetings,
   notificationMeta,
@@ -16,8 +36,15 @@ import {
   readNotifications,
   writeMeetings,
   writeNotifications,
+  type NotificationKind,
   type PetNotification,
 } from "./notifications";
+import {
+  completeProactiveReminder,
+  dismissProactiveNotification,
+  listProactiveNotifications,
+  snoozeProactiveReminder,
+} from "./proactive";
 import { getPetEntry } from "./petCatalog";
 import { DEFAULT_SETTINGS, readSettings, writeSettings, type PetSettings } from "./settings";
 import { transition, type PetState } from "./petState";
@@ -26,6 +53,23 @@ import AssistantWorkspace from "./AssistantWorkspace";
 const BASE_W = 360;
 const BASE_H = 520;
 const TOUCH_REACTIONS = ["wave", "speaking", "thinking"] as const;
+
+function renderNotificationIcon(kind: NotificationKind) {
+  switch (kind) {
+    case "mail":
+      return <Mail className="h-3.5 w-3.5" aria-hidden="true" />;
+    case "meeting":
+      return <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />;
+    case "plan":
+      return <Compass className="h-3.5 w-3.5" aria-hidden="true" />;
+    case "task":
+      return <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+    case "reminder":
+      return <Bell className="h-3.5 w-3.5" aria-hidden="true" />;
+    default:
+      return <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+  }
+}
 
 export default function App() {
   const assistantWindow = useMemo(() => {
@@ -52,6 +96,8 @@ function PetCompanion() {
   const [sentinelBadge, setSentinelBadge] = useState("");
   const [activeAlert, setActiveAlert] = useState<PetNotification | null>(null);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [alertActionBusy, setAlertActionBusy] = useState(false);
+  const [monitoringPaused, setMonitoringPaused] = useState(false);
   const [metrics, setMetrics] = useState({ fps: 0, frameMs: 0, loadMs: 0 });
 
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
@@ -63,7 +109,12 @@ function PetCompanion() {
   const touchSeq = useRef(0);
   const timer = useRef(0);
   const lastSyncedSettings = useRef("");
+  const menuRef = useRef<HTMLElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
   const activePet = getPetEntry(settings.activePet, settings.customPets);
+
+  useQuinciPopoverMotion(menuRef, [menuOpen], settings.motion);
+  useQuinciPopoverMotion(notifRef, [activeAlert?.id], settings.motion);
 
   const onState = useCallback((next: PetState) => {
     setPetState((current) =>
@@ -128,8 +179,23 @@ function PetCompanion() {
   }, []);
 
   const refreshNotifications = useCallback(async () => {
-    const items = await readNotifications();
-    const visible = items.filter((n) => !n.dismissed);
+    const [items, proactiveItems] = await Promise.all([
+      readNotifications(),
+      listProactiveNotifications(),
+    ]);
+    const mappedProactive: PetNotification[] = proactiveItems.map((p) => ({
+      id: p.id,
+      reminderId: p.reminderId,
+      kind: "reminder",
+      title: p.title,
+      body: p.body,
+      timeLabel: new Date(p.scheduledAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAt: p.createdAtMs,
+      read: false,
+      dismissed: p.dismissed,
+      targetTab: "inbox",
+    }));
+    const visible = [...mappedProactive, ...items].filter((n) => !n.dismissed);
     const unread = visible.filter((n) => !n.read);
     setUnreadAlerts(unread.length);
     setActiveAlert(unread[0] ?? null);
@@ -137,7 +203,7 @@ function PetCompanion() {
 
   const refreshSentinel = useCallback(async () => {
     const [goals, reminders, meetings] = await Promise.all([
-      readMuseGoals(),
+      listGoals().catch(() => []),
       readMuseReminders(),
       readMeetings(),
     ]);
@@ -149,23 +215,60 @@ function PetCompanion() {
       }
       onState("wave");
     }
-    const approvals = goals.filter((g) => g.status === "awaiting_approval").length;
+    const approvals = goals.filter((g) => g.status === "waiting_for_approval").length;
     const dueCount = reminders.filter((r) => !r.done && r.dueAt <= Date.now()).length;
-    if (approvals > 0) setSentinelBadge(`${approvals} Muse approval${approvals > 1 ? "s" : ""}`);
+    if (approvals > 0) setSentinelBadge(`${approvals} goal approval${approvals > 1 ? "s" : ""}`);
     else if (dueCount > 0) setSentinelBadge(`${dueCount} reminder${dueCount > 1 ? "s" : ""} due`);
     else setSentinelBadge("");
     await refreshNotifications();
   }, [onState, refreshNotifications]);
 
   const dismissActiveAlert = async (id: string) => {
-    const items = await readNotifications();
-    await writeNotifications(items.map((n) => (n.id === id ? { ...n, read: true, dismissed: true } : n)));
-    await refreshNotifications();
+    if (alertActionBusy) return;
+    setAlertActionBusy(true);
+    try {
+      if (id.startsWith("pnot_")) {
+        await dismissProactiveNotification(id);
+        await refreshNotifications();
+        return;
+      }
+      const items = await readNotifications();
+      await writeNotifications(items.map((n) => (n.id === id ? { ...n, read: true, dismissed: true } : n)));
+      await refreshNotifications();
+    } finally {
+      setAlertActionBusy(false);
+    }
+  };
+
+  const snoozeActiveAlert = async (reminderId: string) => {
+    if (alertActionBusy) return;
+    setAlertActionBusy(true);
+    try {
+      await snoozeProactiveReminder(reminderId, 10);
+      await refreshNotifications();
+    } finally {
+      setAlertActionBusy(false);
+    }
+  };
+
+  const completeActiveAlert = async (reminderId: string) => {
+    if (alertActionBusy) return;
+    setAlertActionBusy(true);
+    try {
+      await completeProactiveReminder(reminderId);
+      await refreshNotifications();
+    } finally {
+      setAlertActionBusy(false);
+    }
   };
 
   const openAlertTarget = async (alert: PetNotification) => {
-    const items = await readNotifications();
-    await writeNotifications(items.map((n) => (n.id === alert.id ? { ...n, read: true } : n)));
+    if (alert.id.startsWith("pnot_")) {
+      await dismissProactiveNotification(alert.id);
+    } else {
+      const items = await readNotifications();
+      await writeNotifications(items.map((n) => (n.id === alert.id ? { ...n, read: true } : n)));
+    }
     await refreshNotifications();
     if ("__TAURI_INTERNALS__" in window) {
       void invoke("open_assistant_with_tab", { tab: alert.targetTab }).catch(() => {});
@@ -173,13 +276,21 @@ function PetCompanion() {
   };
 
   useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void invoke<{ monitoringPaused: boolean }>("get_runtime_state")
+      .then((snap) => setMonitoringPaused(snap.monitoringPaused))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (monitoringPaused) return;
     void refreshSentinel();
     const timerId = window.setInterval(() => void refreshSentinel(), 20_000);
     return () => window.clearInterval(timerId);
-  }, [refreshSentinel]);
+  }, [refreshSentinel, monitoringPaused]);
 
   useEffect(() => {
-    if (!settings.googleAutoSync || !("__TAURI_INTERNALS__" in window)) return;
+    if (monitoringPaused || !settings.googleAutoSync || !("__TAURI_INTERNALS__" in window)) return;
     const syncIfConnected = async () => {
       try {
         const status = await getGoogleStatus();
@@ -191,7 +302,7 @@ function PetCompanion() {
     void syncIfConnected();
     const id = window.setInterval(() => void syncIfConnected(), 5 * 60_000);
     return () => window.clearInterval(id);
-  }, [settings.googleAutoSync]);
+  }, [settings.googleAutoSync, monitoringPaused]);
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
@@ -220,13 +331,22 @@ function PetCompanion() {
       listen("sentinel://updated", () => {
         void refreshSentinel();
       }),
+      subscribeAgentGoals(() => {
+        void refreshSentinel();
+      }),
       listen("notifications://updated", () => {
+        void refreshNotifications();
+      }),
+      listen("proactive://notifications", () => {
         void refreshNotifications();
       }),
       listen("pet://focus-composer", () => {
         setMenuOpen(false);
         setChatOpen(true);
         setChatFocusSignal((n) => n + 1);
+      }),
+      listen<{ monitoringPaused: boolean }>("runtime://state", (event) => {
+        setMonitoringPaused(event.payload.monitoringPaused);
       }),
     ];
     return () => {
@@ -480,24 +600,36 @@ function PetCompanion() {
       )}
 
       {menuOpen && (
-        <section className="pet-menu" aria-label="Pet preferences">
-          <button className="open-assistant-button" onClick={openPetsGallery}>
-            ◉ Mini &amp; Pets
+        <section ref={menuRef} className="pet-menu" aria-label="Pet preferences">
+          <button
+            type="button"
+            className="open-assistant-button flex items-center gap-2"
+            onClick={openPetsGallery}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Mini &amp; Pets</span>
           </button>
-          <button onClick={openFullWorkspace}>✦ Full Workspace</button>
-          <label>
-            Size <output>{settings.scale}%</output>
+          <button type="button" className="flex items-center gap-2" onClick={openFullWorkspace}>
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--q-accent)]" aria-hidden="true" />
+            <span>Full Workspace</span>
+          </button>
+          <label className="pt-0.5">
+            <span>Size</span>
+            <output className="font-mono text-[10.5px] font-semibold text-[var(--q-ink-primary)] tabular-nums">
+              {settings.scale}%
+            </output>
             <input
               aria-label="Pet size"
               type="range"
               min="80"
               max="120"
+              className="accent-[var(--q-accent)] cursor-pointer"
               value={settings.scale}
               onChange={(e) => setSettings((s) => ({ ...s, scale: Number(e.target.value) }))}
             />
           </label>
           <label>
-            Motion
+            <span>Motion</span>
             <select
               aria-label="Motion preference"
               value={settings.motion}
@@ -508,49 +640,99 @@ function PetCompanion() {
               <option value="reduced">Reduced</option>
             </select>
           </label>
-          <label className="check-row">
+          <label className="check-row py-0.5">
             <input type="checkbox" checked={settings.launchAtLogin} onChange={() => void toggleStartup()} />
-            Start with Windows
+            <span>Start with Windows</span>
           </label>
-          <button onClick={() => void invoke("hide_companion")}>Hide mini</button>
-          <button onClick={() => void invoke("quit_app")}>Quit</button>
+          <div className="my-0.5 h-px bg-[var(--q-border)]" aria-hidden="true" />
+          <button type="button" className="flex items-center gap-2" onClick={() => void invoke("hide_companion")}>
+            <EyeOff className="h-3.5 w-3.5 shrink-0 text-[var(--q-ink-muted)]" aria-hidden="true" />
+            <span>Hide mini</span>
+          </button>
+          <button
+            type="button"
+            className="flex items-center gap-2 text-[var(--q-danger)]"
+            onClick={() => void invoke("quit_app")}
+          >
+            <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Quit</span>
+          </button>
         </section>
       )}
 
       {activeAlert && !chatOpen && (() => {
         const meta = notificationMeta(activeAlert.kind);
+        const reminderId = activeAlert.kind === "reminder" ? activeAlert.reminderId : undefined;
         return (
           <div
+            ref={notifRef}
             className="pet-notif-banner"
             role="alert"
             style={{ "--notif-accent": meta.color } as React.CSSProperties}
           >
-            <button
-              type="button"
-              className="pet-notif-content"
-              onClick={() => void openAlertTarget(activeAlert)}
-            >
-              <span className="notif-icon-pill" style={{ background: meta.color }}>
-                {meta.icon}
-              </span>
-              <div className="pet-notif-text">
-                <div className="pet-notif-meta">
-                  <span style={{ color: meta.color }}>{meta.label}</span>
-                  {unreadAlerts > 1 && <em className="pet-notif-count">+{unreadAlerts - 1}</em>}
-                  <small>{activeAlert.timeLabel ?? new Date(activeAlert.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small>
+            <div className="pet-notif-main">
+              <button
+                type="button"
+                className="pet-notif-content"
+                onClick={() => void openAlertTarget(activeAlert)}
+              >
+                <span className="notif-icon-pill shadow-xs" style={{ background: meta.color }}>
+                  {renderNotificationIcon(activeAlert.kind)}
+                </span>
+                <div className="pet-notif-text">
+                  <div className="pet-notif-meta">
+                    <span style={{ color: meta.color }}>{meta.label}</span>
+                    {unreadAlerts > 1 && <em className="pet-notif-count">+{unreadAlerts - 1}</em>}
+                    <small className="tabular-nums">
+                      {activeAlert.timeLabel ??
+                        new Date(activeAlert.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </small>
+                  </div>
+                  <strong>{activeAlert.title}</strong>
+                  <span>{activeAlert.body}</span>
                 </div>
-                <strong>{activeAlert.title}</strong>
-                <span>{activeAlert.body}</span>
+              </button>
+              <button
+                type="button"
+                className="pet-notif-close grid place-items-center"
+                aria-label="Dismiss notification"
+                disabled={alertActionBusy}
+                onClick={() => void dismissActiveAlert(activeAlert.id)}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            {reminderId && (
+              <div className="pet-notif-actions">
+                <button
+                  type="button"
+                  className="pet-notif-action-btn inline-flex items-center gap-1"
+                  disabled={alertActionBusy}
+                  onClick={() => void snoozeActiveAlert(reminderId)}
+                >
+                  <Clock className="h-3 w-3 text-[var(--q-warning)]" aria-hidden="true" />
+                  <span>Snooze 10 min</span>
+                </button>
+                <button
+                  type="button"
+                  className="pet-notif-action-btn inline-flex items-center gap-1"
+                  disabled={alertActionBusy}
+                  onClick={() => void completeActiveAlert(reminderId)}
+                >
+                  <Check className="h-3 w-3 text-[var(--q-success)]" aria-hidden="true" />
+                  <span>Mark Complete</span>
+                </button>
+                <button
+                  type="button"
+                  className="pet-notif-action-btn inline-flex items-center gap-1"
+                  disabled={alertActionBusy}
+                  onClick={() => void dismissActiveAlert(activeAlert.id)}
+                >
+                  <X className="h-3 w-3 text-[var(--q-ink-muted)]" aria-hidden="true" />
+                  <span>Dismiss</span>
+                </button>
               </div>
-            </button>
-            <button
-              type="button"
-              className="pet-notif-close"
-              aria-label="Dismiss notification"
-              onClick={() => void dismissActiveAlert(activeAlert.id)}
-            >
-              ×
-            </button>
+            )}
           </div>
         );
       })()}
@@ -558,10 +740,11 @@ function PetCompanion() {
       {sentinelBadge && !chatOpen && !activeAlert && (
         <button
           type="button"
-          className="sentinel-pill"
+          className="sentinel-pill inline-flex items-center gap-1.5"
           onClick={() => void invoke("open_assistant_with_tab", { tab: "goals" }).catch(() => {})}
         >
-          ◎ {sentinelBadge}
+          <Bell className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{sentinelBadge}</span>
         </button>
       )}
 
@@ -604,7 +787,7 @@ function PetCompanion() {
           title="Quick chat"
           onClick={toggleChat}
         >
-          ✎
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <span className="dock-sep" aria-hidden="true" />
         <button
@@ -613,7 +796,7 @@ function PetCompanion() {
           title="Voice / Quick command"
           onClick={triggerVoiceQuick}
         >
-          |ı|
+          <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <span className="dock-sep" aria-hidden="true" />
         <button
@@ -627,7 +810,10 @@ function PetCompanion() {
             setMenuOpen((v) => !v);
           }}
         >
-          ⌄
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform duration-150 ${menuOpen ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
         </button>
       </div>
 
